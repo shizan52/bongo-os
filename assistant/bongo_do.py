@@ -226,6 +226,7 @@ ENGLISH   english ingreji ইংরেজি ইংলিশ
 TEXT      text font letters lekha লেখা
 BIGGER    bigger larger big boro too_small onek_choto khub_choto beshi_choto eto_choto বড় অনেক_ছোট খুব_ছোট বেশি_ছোট এত_ছোট
 SMALLER   smaller small choto chhoto too_big onek_boro khub_boro beshi_boro eto_boro ছোট অনেক_বড় খুব_বড় বেশি_বড় এত_বড়
+AIMODEL   ai_model ai_models language_model language_models chat_model chat_models local_model local_models ai_er_model models এআই_মডেল
 WALL      wallpaper background ওয়ালপেপার ব্যাকগ্রাউন্ড
 TASKBAR   taskbar টাস্কবার
 LEFT      left bame bam বামে
@@ -517,6 +518,11 @@ def brightness(v, rel=False):
     old = int(dget('bright')); n = max(2, min(100, old + v if rel else v))
     desk('set bright %d' % n)
     return Done('The brightness is %d %%.' % n, ('back', [[['bright', old]]]))
+
+
+def bright_now():                # 0: a screen without a light that can be set (a desktop computer's)
+    n = dget('bright')
+    return 'Brightness now: %s %%' % n if n not in ('', '0') else 'This screen has its own buttons for that'
 
 
 @act('c')
@@ -1247,7 +1253,7 @@ def open_app(i, name):
 
 @act('r')
 def open_page(name):
-    desk('page %s' % name); return Done('Settings > %s' % name, close=True)
+    desk('page %s' % name); return Done('Bongo AI > Models' if name == 'AI models' else 'Settings > %s' % name, close=True)
 
 
 @act('r')
@@ -2246,12 +2252,12 @@ def r_unmute(ts, rest):
 
 @rule('BRIGHT UP | BRIGHTER | BRIGHT TOOFEW', 90, 'SCREEN BRIGHT LIGHT', 'num')
 def r_brup(ts, rest):
-    n = num(ts); return hit(brightness, [int(n), False] if n and n >= 25 else [int(n or 15), True], 'Brighter' if not n or n < 25 else 'Set the brightness to %d %%' % n, 'Brightness now: %s %%' % dget('bright'), 'e472', B)
+    n = num(ts); return hit(brightness, [int(n), False] if n and n >= 25 else [int(n or 15), True], 'Brighter' if not n or n < 25 else 'Set the brightness to %d %%' % n, bright_now(), 'e472', B)
 
 
 @rule('BRIGHT DOWN | DIM SCREEN | DIM | BRIGHT TOOMUCH', 90, 'SCREEN BRIGHT', 'num')
 def r_brdown(ts, rest):
-    return hit(brightness, [-int(num(ts) or 15), True], 'Darker screen', 'Brightness now: %s %%' % dget('bright'), 'e474', B)
+    return hit(brightness, [-int(num(ts) or 15), True], 'Darker screen', bright_now(), 'e474', B)
 
 
 @rule('BRIGHT', 80, 'SCREEN WHAT MUCH HOW', 'num')
@@ -2609,6 +2615,11 @@ def r_ken(ts, rest):
 def r_accent(ts, rest):
     q = norm(words([t for t in rest if not set(t.c) & {'ACCENT', 'THEME'}])); i = next((i for i, a in enumerate(ACCENTS) if q and a.startswith(q)), None)
     return hit(accent, [i], 'Accent colour: %s' % ACCENTS[i], '', 'e6c8', 'FF5FA2') if i is not None else None
+
+
+@rule('AIMODEL', 88, 'DOWNLOAD INSTALL NEW BIG SMALL FAST SLOW ALL WHAT HOW')
+def r_aimodel(ts, rest):
+    return hit(open_page, ['AI models'], 'Choose the AI model', 'Bongo AI > Models: download one, test its speed', 'e6a2', '4F8CFF')
 
 
 @rule('WALL', 82, 'NEW', 'name')

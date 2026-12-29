@@ -17,7 +17,7 @@
 #                             second; only the first time it has to be read (20 seconds on a small laptop)
 # Connectors: D:\AI\connectors.conf, one per line: name TAB on|off TAB https://address-or-a-command TAB key (optional;
 # sent as "Authorization: Bearer key", or as the header itself when it looks like "Name: value").
-import fnmatch, hashlib, html, html.parser, json, os, re, select, shutil, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import fcntl, fnmatch, hashlib, html, html.parser, json, os, re, select, shutil, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 ENGINE = 'http://127.0.0.1:8181/v1/chat/completions'
 AI = '/usr/libexec/bongo/bongo-ai'
@@ -1219,7 +1219,7 @@ def t_do(a):
     global ROWS
     D, h = bdo(), a.get('_h') or find_do(a)
     if not h:
-        return False, 'The computer does not know this sentence. Say it more simply, one thing only (examples: "open settings", "volume 30", "install gimp", "wifi off"), or use another tool.', 'not understood'
+        return False, 'The computer does not know this sentence. If the user wants a text or an answer, write it now yourself, without a tool. Otherwise say it more simply, one thing only (examples: "open settings", "volume 30", "install gimp", "wifi off"), or use another tool.', 'not understood'
     if h.fn is None:
         return True, h.title + ('. ' + h.sub if h.sub else ''), h.title[:80]
     if h.fn == 'install':
@@ -1638,6 +1638,31 @@ def echoes(s, whole=False):      # the answer only says the question again ("tra
     return len(w) >= 6 and (w in q or len(w) > .6 * len(q[0]) and w in q[0]) if whole else any(x.startswith(w) for x in q)
 
 
+NOTWORDS = re.compile(r'(?i)\b(?:this|these|page|screen|clipboard|selected|copied|chat|in (?:the|my|a)|box|field|form|type|send|post|open|picture|image|video|eta|oita|ei|oi)\b|এটা|ওটা|এই|ওই|পাঠা|খোল|ছবি|ভিডিও')      # "write it in the search box": a step after all
+
+
+PLAIN = ("You are Bongo AI, a helpful assistant on the user's own computer. Today is %s. %s Give the text or the answer itself, clear and to the point, without any remarks about yourself. "
+         "Short paragraphs, no tables, no emoji. Anything sexual is only ever about adults (18 or older).")
+
+
+def in_tongue(q):                # a very small model needs to be told the language; "Bangla" in its instructions is enough to make it answer everything in Bangla
+    if re.search(r'[\u0980-\u09ff]', q) or bdo().banglish(q):
+        return 'Write your whole answer in Bangla, in Bangla script.'
+    if re.search(r'(?i)\b(?:the|a|an|to|about|my|me|for|of|is|and|with|write|draft)\b', q) and q.isascii():
+        return 'Write your answer in English.'
+    return 'Reply in the language the user writes in.'
+
+
+TELLME = re.compile(r'(?i)^\W*(?:please |can you |could you |amake |আমাকে )*(?:tell|give|say|sing|make up|ask) (?:me |us )?(?:a|an|one|another|some) (?:\w+ ){0,2}(?:jokes?|stor(?:y|ies)|riddles?|poems?|facts?|tale|song|quotes?|tips?)\b|(?:joke|jokes|koutuk|dhadha|golpo|kobita|chora) (?:bolo|shonao|sunao)|(?:কৌতুক|ধাঁধা|গল্প|কবিতা|ছড়া) (?:বলো|বল|শোনাও)')
+
+
+AGAIN = re.compile(r'(?i)^\W*(?:(?:now|and|ok|okay|please|but|ektu|একটু) )*(?:make it|make them|shorter|longer|funnier|simpler|nicer|another|one more|more|again|in (?:bangla|english|bengali)|(?:translate|rewrite|change|shorten) (?:it|that)|aro |arekta|aroekta|choto koro|boro koro|bangla(?:y|te)|englis?h? ?(?:e|te) |আরও|আরেকটা|আরো|ছোট করো|বড় করো|বাংলায়|বাংলাতে|ইংরেজিতে)')      # about the text that has just been written
+
+
+def only_words(q):               # "write two sentences about rivers", "ekta choto golpo bolo": the answer itself is wanted. A very small model would look for a tool for it
+    return bool((OWNWORK.match(q) or TELLME.search(q)) and len(q) < 600 and not re.match(r'(?i)\W*(?:\w+ ){0,3}(?:translate|rewrite|correct|proofread|summari[sz]e|onubad)', q) and not ASFILE.search(q) and not NEEDSWEB.search(q) and not NOTWORDS.search(q))
+
+
 ASFILE = re.compile(r'(?i)\b(?:files?|sav(?:e|ed|ing)|store|notes?|notepad|documents?|docx?|desktop|folder|downloads|print|into|rakho|rekhe|rekhe dao)\b|[a-z]:[\\/]|\.\w{2,4}\b|ফাইল|সেভ|নোট|রাখ|রেখে|ডকুমেন্ট|ফোল্ডার')
 
 
@@ -1753,7 +1778,7 @@ PREFIX = '/var/lib/bongo-ai/prefix'
 
 
 def need_engine():               # the model is loaded only when it is really needed: the desktop starts it when we ask
-    end, asked = time.monotonic() + 240, False
+    end, asked = time.monotonic() + 600, False      # (the speed test of a new model may be running)
     while time.monotonic() < end:
         try:
             if api('/health', t=3).get('status') == 'ok':
@@ -1768,26 +1793,70 @@ def need_engine():               # the model is loaded only when it is really ne
     out(json.dumps({'error': {'message': 'the AI model did not start'}})); sys.exit(1)
 
 
-def head_ready(sys_text, tools, kw, show=False):
+def engine_id():                 # which engine is running: a new one does not know the chat of the old one
+    try:
+        return subprocess.run(['pidof', 'llama-server'], capture_output=True, text=True, timeout=3).stdout.split()[0]
+    except (OSError, IndexError, subprocess.SubprocessError):
+        return ''
+
+
+def head_ready(sys_text, tools, kw, show=False, warm=False):
     """The start of every chat - who the AI is and what its tools are, 1,500 word pieces - is read by the engine once and then kept on the disk
     (16 MB): 0.05 seconds instead of 15 on a small laptop. Never a reason to fail: without it the engine just reads it again."""
     try:
         p = api('/apply-template', {'messages': [{'role': 'system', 'content': sys_text}, {'role': 'user', 'content': 'Qz7Qz7'}], 'tools': tools, 'chat_template_kwargs': kw})['prompt']
         i = p.rindex('Qz7Qz7'); m = re.search(r'<[^<>\s]{1,40}>\s*user\s*$', p[:i]); head = p[:m.start() if m else i]
         pr = api('/props'); key = hashlib.sha1('\n'.join([pr.get('model_path', ''), pr.get('build_info', ''), str((pr.get('default_generation_settings') or {}).get('n_ctx')), head]).encode()).hexdigest()[:20] + '.bin'
+        kept = os.path.join(PREFIX, key); pct = '/run/bongo/ai/head.pct'
+        if api('/health', t=3).get('status') != 'ok':
+            return 'no (no engine)'
+        lock = open('/run/bongo/ai/head.lock', 'w'); end = time.monotonic() + 600      # two at the same time (the engine's own start and the first question) would read it twice,
+        while time.monotonic() < end:                                                  # and the second would empty what the first is about to keep
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+            except OSError:
+                if show:
+                    try:
+                        out('data: ' + json.dumps({'choices': [{'index': 0, 'delta': {}}], 'prompt_progress': json.load(open(pct))}))
+                    except (OSError, ValueError):
+                        pass
+                time.sleep(0.4)
+        mark = '/run/bongo/ai/head.done'; me = engine_id() + ' ' + key
         try:
-            api('/slots/0?action=restore', {'filename': key}); return 'kept'
-        except urllib.error.HTTPError:
+            if warm and open(mark).read() == me:       # a question was quicker: its chat stands in the engine already
+                return 'there'
+        except OSError:
             pass
-        r = urllib.request.Request(ENGINE.split('/v1/')[0] + '/completion', headers={'Content-Type': 'application/json'},
-                                   data=json.dumps({'prompt': head, 'n_predict': 0, 'cache_prompt': True, 'stream': True, 'return_progress': True}).encode())
-        for ln in urllib.request.urlopen(r, timeout=600):
-            if show and b'"prompt_progress"' in ln:
-                try:
-                    out('data: ' + json.dumps({'choices': [{'index': 0, 'delta': {}}], 'prompt_progress': json.loads(ln[6:])['prompt_progress']}))
-                except (ValueError, KeyError):
-                    pass
-        api('/slots/0?action=save', {'filename': key})
+        with open(mark, 'w') as f:
+            f.write(me)
+        if os.path.exists(kept) and os.path.getsize(kept) > 65536:      # (a smaller one is an empty state)
+            try:
+                api('/slots/0?action=restore', {'filename': key}); return 'kept'
+            except urllib.error.HTTPError:
+                pass
+        for again in range(3):
+            r = urllib.request.Request(ENGINE.split('/v1/')[0] + '/completion', headers={'Content-Type': 'application/json'},
+                                       data=json.dumps({'prompt': head, 'n_predict': 0, 'cache_prompt': True, 'stream': True, 'return_progress': True}).encode())
+            total = 0
+            for ln in urllib.request.urlopen(r, timeout=600):
+                if b'"prompt_progress"' in ln:
+                    try:
+                        pp = json.loads(ln[6:])['prompt_progress']; total = pp.get('total') or total
+                        if show:
+                            out('data: ' + json.dumps({'choices': [{'index': 0, 'delta': {}}], 'prompt_progress': pp}))
+                        with open(pct + '.new', 'w') as f:
+                            json.dump(pp, f)
+                        os.replace(pct + '.new', pct)
+                    except (OSError, ValueError, KeyError):
+                        pass
+            n = api('/slots/0?action=save', {'filename': key}).get('n_saved') or 0
+            if os.path.getsize(kept) > 65536 and (not total or abs(n - total) < 3):
+                break
+            os.remove(kept)          # a question came in between and stands in the engine now: that is not what we want to keep
+        try:
+            os.remove(pct)
+        except OSError:
+            pass
         old = sorted((os.path.join(PREFIX, x) for x in os.listdir(PREFIX)), key=os.path.getmtime)
         for x in old[:-5]:
             os.remove(x)
@@ -1817,7 +1886,7 @@ def at_once(q):                  # "volume 40", "why is it slow", "25% of 640": 
         return False
     if h.fn == 'open_page' and MODE != 3:
         try:
-            bdo().run(h.fn, h.args); say('Settings > %s. I opened it for you.' % h.args[0]); return True
+            bdo().run(h.fn, h.args); say(('Bongo AI > Models' if h.args[0] == 'AI models' else 'Settings > %s' % h.args[0]) + '. I opened it for you.'); return True
         except Exception:
             return False
     if h.fn is None:
@@ -1838,13 +1907,16 @@ def keep(sig, users, msgs):      # so that the next message of this chat goes on
     try:
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
         with open(os.open(STATE + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
-            json.dump({'sig': sig, 'users': users, 'msgs': msgs, 'ctx': LASTCTX}, f)
+            json.dump({'sig': sig, 'users': users, 'msgs': msgs, 'ctx': LASTCTX, 'eng': ENG, 'plain': WORDS}, f)
         os.replace(STATE + '.new', STATE)
     except OSError:
         pass
 
 
 OWN = False                      # a step in the user's own words: not asked about again (unless it cannot be taken back)
+LEFT = ''                        # what the plain steps left over for the model
+WORDS = False                    # the last answer was only a text
+ENG = ''                         # the engine that knows this chat
 HAVE, LASTCTX = '', ''           # what was done before the model got its turn; where the last step was ('web' or '')
 
 
@@ -1852,7 +1924,7 @@ ASKS = re.compile(r"(?i)^(?:tell|say|what|who|when|where|why|how|which|is|are|do
 
 
 def by_plan(q, ctx):             # "go to youtube, search for lofi music and play the first video": its plain steps are done at once, without the model -> True when that was all
-    global HAVE, LASTCTX, OWN
+    global HAVE, LASTCTX, OWN, LEFT
     if len(q) > 400 or q.count('\n') > 1 or MODE == 3 and not ctx:
         return False
     if re.search(r'(?i)translat|onubad|অনুবাদ', q):
@@ -1888,11 +1960,11 @@ def by_plan(q, ctx):             # "go to youtube, search for lofi music and pla
             HAVE = '(Done already by the computer:\n%s\nThe page "%s" is open and says:\n%s\n\nNow only this is left, answer it from the page: %s)' % ('\n'.join('- ' + d for d in did), f['title'][:80], t[:3600] if re.match(r'(?i)(summari|explain|read|describe)', rest) or len(t) < 2400 else relevant(t, rest, 2000), rest); return False
         except Exception:
             pass
-    HAVE = '(Done already by the computer:\n%s\n%s\nStill to do: %s. Go on from here with the tools.)' % ('\n'.join('- ' + d for d in did), res[:SEEN], rest); return False
+    HAVE = '(Done already by the computer:\n%s\n%s\nStill to do: %s. Go on from here with the tools.)' % ('\n'.join('- ' + d for d in did), res[:SEEN], rest); LEFT = '' if BAD else rest; return False
 
 
 def run(req, mode, allowed, img, vid):
-    global MODE, ALLOWED, IMG, VID, ASKED
+    global MODE, ALLOWED, IMG, VID, ASKED, ENG, HAVE, WORDS
     MODE, IMG, VID = int(mode), img if img != '-' else '', vid if vid != '-' else ''
     ALLOWED = set(x for x in allowed.split(',') if x and x != '-')
     body = json.load(open(req, encoding='utf-8'))
@@ -1908,6 +1980,7 @@ def run(req, mode, allowed, img, vid):
     except (OSError, ValueError):
         st = None
     same = bool(st and st['sig'] == sig and st['users'] == users[:-1])
+    ENG = str(st.get('eng', '')) if same else ''
     if not same:                 # a new chat: the pages of the last one are the user's now
         try:
             os.remove('/run/bongo/ai/tabs')
@@ -1916,6 +1989,9 @@ def run(req, mode, allowed, img, vid):
     done = None; q = hist[-1].get('content') or '' if hist and hist[-1].get('role') == 'user' else ''
     if q and (at_once(q) or by_plan(q, st.get('ctx', '') if same else '')):
         done = ''.join(SAID).strip()
+    words_only = done is None and (only_words(LEFT if HAVE else q) or bool(same and st.get('plain') and not HAVE and len(q) < 120 and AGAIN.match(q) and not ASFILE.search(q) and not NEEDSWEB.search(q)))
+    if words_only and HAVE:      # "open the calculator and tell me a joke": the calculator is open, the joke is left
+        q = LEFT; HAVE = ''; hist[-1]['content'] = q
     if done is None and q and bdo().banglish(q):         # a small model reads Bangla script far better than "kano akash nil hoy"
         b = bdo().bangla(q)
         hist[-1]['content'] = '%s\n(typed with English letters: %s)' % (b, q) if b else q + '\n(This is Bangla typed with English letters.)'
@@ -1929,30 +2005,46 @@ def run(req, mode, allowed, img, vid):
         if first:
             first['content'] = '%s\n\n(It is %s.)' % (first.get('content') or '', time.strftime('%A %d %B %Y, %H:%M'))
         msgs = [{'role': 'system', 'content': text}] + hist
-        if done is None:
+        if done is None and not words_only:
             need_engine(); head_ready(text, tools, kw, True)
     if done is not None:             # finished without the model; the chat remembers it
         keep(sig, users, msgs + [{'role': 'assistant', 'content': re.sub(r'(?m)^» (.*)$', r'(step: \1)', done)}]); out('data: [DONE]')
         if WEB:
             WEB.close()
         return
-    need_engine()
+    need_engine(); now = engine_id()
+    if same and now != ENG and not words_only:      # the engine was started anew since the last answer
+        head_ready(text, tools, kw, True)
+    ENG = now
     if HAVE:                         # the first steps are done: the model goes on from there
         msgs[-1] = {'role': 'user', 'content': (msgs[-1].get('content') or '') + '\n\n' + HAVE}
     body.update(tools=tools, stream=True, return_progress=True, cache_prompt=True)
     body.pop('tool_choice', None); body['temperature'] = min(0.4, float(body.get('temperature') or 0.4))
     global BAD
-    BAD, told, urged = '', 0, 0
+    BAD, told, urged, lost = '', 0, 0, 0
+    plain, found = words_only, ''; WORDS = words_only
     for rnd in range(ROUNDS):
         body['messages'] = msgs; hold = bool(BAD) and told < 2
+        if plain:                # only words are wanted: a short start without any tools. Quicker, and a very small model cannot lose its way
+            body.pop('tools', None); hold = False; ENG = ''
+            body['messages'] = [{'role': 'system', 'content': PLAIN % (time.strftime('%A %d %B %Y'), in_tongue(q))}] + [
+                {'role': m['role'], 'content': re.sub(r'(?s)<tool_call>.*?(?:</tool_call>|$)|\n*\(It is [^\n]*\.\)$', '', m['content']).strip()} for m in msgs if m['role'] in ('user', 'assistant') and (m.get('content') or '').strip() and not m.get('tool_calls')][-7:]
+            while len(body['messages']) > 1 and body['messages'][1]['role'] != 'user':
+                del body['messages'][1]
+            if found and body['messages'][-1]['role'] == 'user':
+                body['messages'][-1]['content'] += '\n\n(Found on the internet; use only what answers this:\n%s)' % found[:2400]
         for again in range(3):
             try:
                 words, calls = engine(body, hold); break
             except Gone as e:
                 if again == 2:
                     out(json.dumps({'error': {'message': str(e)[:300]}})); sys.exit(1)
-                time.sleep(0.5); need_engine(); head_ready(text, tools, kw)
+                time.sleep(0.5); need_engine()
+                if not plain:
+                    head_ready(text, tools, kw)
         calls = [c for c in calls if c['name']]; body.pop('tool_choice', None)
+        if plain:
+            calls, BAD, urged = [], '', 2
         if words is None:           # it only repeated the question
             if told < 2:
                 told += 1; msgs += [{'role': 'assistant', 'content': ASKED}, {'role': 'user', 'content': '(From the computer: you only repeated my words. Do now what I asked, and give only the result.)'}]; continue
@@ -1979,10 +2071,18 @@ def run(req, mode, allowed, img, vid):
             for i, c in enumerate(calls):
                 msgs.append({'role': 'tool', 'tool_call_id': c['id'] or 'call%d_%d' % (rnd, i), 'content': do_tool(c['name'], c['args'])})
         except Stuck:
+            if not plain:        # one last try in its own words, with what was found
+                found = next((m['content'] for m in reversed(msgs) if m.get('role') == 'tool' and len(m['content']) > 200), ''); plain, BAD = True, ''; msgs = [m for m in msgs if not m.get('tool_calls') and m.get('role') != 'tool']; say('\n'); continue
             step_line('Stopped: the same step again and again. Say it in other words, or do this part yourself'); break
         if DENIED:
             say('\n' + no_then()); keep(sig, users, msgs + [{'role': 'assistant', 'content': no_then()}]); break
         say('' if tail == '\n' else '\n')
+        looked = [n for k, n in TURN.items() if k.startswith('web_search ')]
+        if looked and (max(looked) > 1 or sum(looked) > 2) and calls[-1]['name'] == 'web_search':      # it searches and searches: enough is found
+            found = msgs[-1]['content']; plain, BAD = True, ''
+        lost = lost + 1 if 'does not know this sentence' in BAD else 0
+        if lost > 1:                 # it looks for a tool where none is needed: now in its own words
+            plain, BAD = True, ''
         shrink(msgs)
     else:
         step_line('Stopped after %d rounds of steps - ask again to go on' % ROUNDS)
@@ -2006,7 +2106,7 @@ def main():
             print('@ error %s' % str(e)[:200].replace('\n', ' ')); sys.exit(1)
         print('@ tools %d %s' % (len(ts), ', '.join(t.get('name', '') for t in ts)[:600]))
     elif a and a[0] == 'warm':
-        print(head_ready(SYS, TOOLS + connector_tools(), {'enable_thinking': False}))
+        print(head_ready(SYS, TOOLS + connector_tools(), {'enable_thinking': False}, warm=True))
     elif a and a[0] == 'tools':
         for t in TOOLS + connector_tools():
             print(t['function']['name'] + ' - ' + t['function']['description'][:100])

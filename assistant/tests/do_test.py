@@ -127,6 +127,8 @@ lekha boro koro                            | scale 1
 লেখা বড় করো                                 | scale 1
 bangla keyboard                            | key_language True
 accent colour red                          | accent 9
+ai models                                  | open_page AI models
+download ai model                          | open_page AI models
 wallpaper dusk                             | wallpaper 1
 change wallpaper                           | open_page Background
 move the taskbar to the left               | setting tbleft 1
