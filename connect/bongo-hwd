@@ -1,0 +1,72 @@
+#!/bin/bash
+# Hardware layer: describe the machine (drivers are loaded by udev; this only reports what is there).
+. /usr/libexec/bongo/lib.sh
+L=/usr/libexec/bongo
+OUT=/run/bongo/hw.txt
+
+classify() {   # uses $name $hand ; updates kb ptr tp ts
+  case "$name" in
+    *ouch[Pp]ad*|*rack[Pp]ad*|*ynaptics*) tp=$((tp+1)); return ;;
+    *ouch[Ss]creen*|*"Touch Screen"*|*Goodix*) ts=$((ts+1)); return ;;
+    *"Power Button"*|*"Sleep Button"*|*"Lid Switch"*|*"Video Bus"*|*Speaker*|*"Bongo Share"*) return ;;
+  esac
+  case "$hand" in
+    *mouse*) ptr=$((ptr+1)) ;;
+    *kbd*) kb=$((kb+1)) ;;
+  esac
+}
+
+detect() {
+  kb=0; ptr=0; tp=0; ts=0; name=; hand=
+  while IFS= read -r line; do
+    case "$line" in
+      "N: Name="*) name=${line#N: Name=\"}; name=${name%\"} ;;
+      "H: Handlers="*) hand=${line#H: Handlers=} ;;
+      "") [ -n "$name" ] && classify; name=; hand= ;;
+    esac
+  done < /proc/bus/input/devices
+  [ -n "$name" ] && classify
+
+  nets=; for i in /sys/class/net/*; do
+    n=${i##*/}; [ "$n" = lo ] && continue
+    k=eth; { [ -d "$i/wireless" ] || [ -d "$i/phy80211" ]; } && k=wifi
+    a=$(ip -4 -o addr show dev "$n" scope global 2>/dev/null | awk '{split($4,x,"/"); print x[1]; exit}')
+    nets="$nets $n:$k:${a:--}"
+  done
+  usbn=0; usbl=; for d in /sys/bus/usb/devices/[0-9]*-[0-9]*; do
+    [ -f "$d/product" ] || continue
+    case "${d##*/}" in *:*) continue ;; esac
+    usbn=$((usbn+1)); usbl="$usbl;$(cat "$d/product" 2>/dev/null)"
+  done
+  bat=none; for b in /sys/class/power_supply/BAT*; do [ -d "$b" ] && bat="present:$(cat "$b/capacity" 2>/dev/null)%"; done
+  blk=; for b in /sys/block/*; do n=${b##*/}; case "$n" in loop*|ram*|zram*) continue ;; esac; blk="$blk $n:$(( $(cat "$b/size" 2>/dev/null || echo 0) / 2048 ))MB"; done
+  {
+    echo "version=$(ver)"
+    echo "kernel=$(uname -r)"
+    echo "cpu=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//')"
+    echo "cpus=$(grep -c '^processor' /proc/cpuinfo)"
+    echo "mem_total_mb=$(( $(meminfo MemTotal) / 1024 ))"
+    echo "display=$($L/bongo-display info)"
+    echo "dpi=$($L/bongo-display dpi)"
+    echo "net=${nets# }"
+    echo "usb_count=$usbn"
+    echo "usb_devices=${usbl#;}"
+    echo "input_keyboards=$kb"
+    echo "input_pointers=$ptr"
+    echo "input_touchpad=$tp"
+    echo "input_touchscreen=$ts"
+    echo "battery=$bat"
+    echo "storage=${blk# }"
+  } > "$OUT"
+}
+
+case "$1" in
+  detect) detect ;;
+  show|all|"") detect; cat "$OUT" ;;
+  display) $L/bongo-display info ;;
+  input|usb|net|battery|storage|cpu)
+    [ -f "$OUT" ] || detect; grep -E "^($1|${1}_|${1}s)" "$OUT" ;;
+  refresh) detect; cat "$OUT" ;;
+  *) echo "usage: bongo-hwd detect|show|display|input|usb|net|battery|storage|refresh" ;;
+esac
+exit 0

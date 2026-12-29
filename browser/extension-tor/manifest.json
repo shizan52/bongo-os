@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Tor window",
+  "description": "The start page of Freedom's Tor window.",
+  "version": "1.0.0",
+  "icons": { "32": "img/tor-32.png", "128": "img/tor-128.png" },
+  "chrome_url_overrides": { "newtab": "start.html" }
+}

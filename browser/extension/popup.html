@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="common.css">
+<style>
+  body { width: 330px; padding: 8px; background: var(--card); }
+  button, label { display: flex; align-items: center; gap: 13px; width: 100%; padding: 10px 12px; border-radius: 9px; text-align: left; cursor: pointer; }
+  button:hover, label:hover { background: var(--hover); }
+  svg { font-size: 17px; color: var(--accent); }
+  small { display: block; font-size: 12px; color: var(--text2); }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 6px 12px; }
+  label input { width: 17px; height: 17px; margin: 0 2px; accent-color: var(--accent); }
+  #say { padding: 8px 12px; color: var(--bad); }
+</style>
+</head>
+<body>
+<button data-do="desktop"><svg><use href="icons.svg#desktop"/></svg><span>Bongo desktop<small>Freedom stays open in the taskbar</small></span></button>
+<button data-do="ai"><svg><use href="icons.svg#ai"/></svg><span id="ai-text">Ask Bongo AI about this page<small>Summary, translation, any question</small></span></button>
+<button data-do="downloads"><svg><use href="icons.svg#folder"/></svg><span>My downloads<small>D:\Downloads in the Files app</small></span></button>
+<hr>
+<button data-do="tor"><svg><use href="icons.svg#tor"/></svg><span>Tor window<small>Hides where you are, opens .onion addresses</small></span></button>
+<button data-do="tor-page" id="tor-page"><svg><use href="icons.svg#link"/></svg><span>This page in the Tor window<small>When a site does not open from here</small></span></button>
+<label><input type="checkbox" id="panel"><span>Overlay network beside searches<small>.onion results (Ahmia) next to Google</small></span></label>
+<hr>
+<button data-do="update"><svg><use href="icons.svg#refresh"/></svg><span>Check for updates<small id="version"></small></span></button>
+<div id="say" hidden></div>
+<script src="popup.js"></script>
+</body>
+</html>

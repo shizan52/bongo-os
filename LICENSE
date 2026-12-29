@@ -1,0 +1,43 @@
+Bongo OS - the public part of the source
+Copyright (c) 2026 Tayb Hassan Shizan. All rights reserved.
+
+1. What this covers
+   Everything in this repository except the parts named in section 4.
+
+2. You may
+   - read this source, link to it, quote short pieces of it and learn from it;
+   - copy it on GitHub ("fork") and change it in order to send a change back to
+     this project;
+   - build it and try it on your own computers.
+
+3. You may not, without written permission
+   - publish, sell or hand on this source or programs made from it outside
+     GitHub's own functions, whole or changed;
+   - use the names "Bongo OS", "Bongo Link" or "Freedom" for Bongo OS, or the
+     logo, for a product of your own;
+   - remove this notice.
+   The finished Bongo OS has its own licence for people who use it:
+   https://bongo.shizanvps.me/licence
+
+4. Parts with other licences
+   - kernel/ and small-parts/ : the scripts and settings that build Linux, mpv,
+     FFmpeg, OpenSSH and other free programs. You may use, change and hand them
+     on under the GNU General Public License, version 2 (see COPYING there).
+   - link/ui/lib/xterm.js, xterm.css, addon-fit.js : xterm.js, MIT licence, see
+     link/ui/lib/xterm-LICENSE.txt
+   - link/ui/lib/ui*.ttf : Inter, SIL Open Font License 1.1, see
+     docs/licences/Inter.txt
+   - link/ui/lib/icons.ttf and the line icons of the browser extension :
+     Phosphor Icons, MIT licence, see docs/licences/Phosphor-Icons.txt
+   - browser/extension/img/site-*.png : signs of other websites. They belong to
+     their owners and only mark the link to that website.
+
+5. Changes that you send
+   When you send a change to this project, you keep the copyright of your work
+   and allow Tayb Hassan Shizan to use, change and publish it as a part of
+   Bongo OS, free of charge and without an end. You confirm that you wrote it
+   yourself or may give it away under these terms.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY ARISING FROM THE SOFTWARE OR ITS USE.

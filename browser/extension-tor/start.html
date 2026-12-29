@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tor window</title>
+<link rel="icon" href="img/tor-32.png">
+<link rel="stylesheet" href="common.css">
+<link rel="stylesheet" href="start.css">
+<style>
+  :root { color-scheme: dark; --bg: #1b1230; --bg2: #140d25; --card: #2a1d47; --line: #45346b; --text: #f3effb; --text2: #b9aed3; --accent: #b79bff; --on: #1b1230; --hover: #37285b; --shadow: 0 1px 2px #0006, 0 6px 20px #0005; }
+  main { padding-top: min(11vh, 100px); }
+  .note { max-width: 680px; padding: 16px 20px; color: var(--text2); }
+  .note b { color: var(--text); }
+  .note p { margin: 0 0 6px; } .note p:last-child { margin: 0; }
+  .tile i { font-size: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1><img src="img/tor-128.png" alt="">Tor window</h1>
+  <form id="search" autocomplete="off">
+    <svg><use href="icons.svg#search"/></svg>
+    <input id="q" type="text" aria-label="Search privately, or type a .onion address" placeholder="Search privately, or type a .onion address" spellcheck="false" autofocus>
+    <button id="go" title="Go"><svg><use href="icons.svg#right"/></svg></button>
+  </form>
+  <div id="tiles">
+    <a class="tile" href="https://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/?kp=-2"><i><svg><use href="icons.svg#search"/></svg></i><span>DuckDuckGo</span></a>
+    <a class="tile" href="http://juhanurmihxlp77nkq76byazcldy2hlmovfu2epvl5ankdibsot4csyd.onion/"><i><svg><use href="icons.svg#globe"/></svg></i><span>Ahmia</span></a>
+    <a class="tile" href="https://www.bbcnewsd73hkzno2ini43t4gblxvycyac5aw4gnv7t2rccijh7745uqd.onion/"><i>B</i><span>BBC News</span></a>
+    <a class="tile" href="http://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion/"><i><svg><use href="icons.svg#tor"/></svg></i><span>Tor Project</span></a>
+    <a class="tile" href="https://check.torproject.org/"><i><svg><use href="icons.svg#shield"/></svg></i><span>Am I on Tor?</span></a>
+  </div>
+  <div class="card note">
+    <p><b>Everything in this window goes through the Tor network.</b> Sites see an exit of Tor, not your address. Pages load slower.</p>
+    <p>Close the window and its history, cookies and logins are gone. Downloads stay in D:\Downloads.</p>
+    <p>Signing in to an account tells that site who you are, as anywhere. For the strongest protection use the Tor Project's own Tor Browser.</p>
+  </div>
+</main>
+<script src="start.js"></script>
+</body>
+</html>

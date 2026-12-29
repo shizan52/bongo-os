@@ -1,0 +1,21 @@
+#!/bin/bash
+# Pairing: SSH keys the Windows setup put on the stick (bongo/config/authorized_keys) become root's login keys.
+# (In a virtual computer of QEMU a test can hand a key over on the kernel command line:  bongo.testkey=<base64 of the public key line>)
+. /usr/libexec/bongo/lib.sh
+# First start of THIS stick: its own identity. The image carries a machine-id (so systemd does not treat every boot as a "first boot" and
+# re-run its preset logic) and SSH host keys; here both are replaced by fresh ones - the machine-id from the next boot on.
+if [ ! -e /var/lib/bongo/id-seeded ]; then
+  mkdir -p /var/lib/bongo
+  rm -f /etc/ssh/ssh_host_*; ssh-keygen -A >/dev/null 2>&1
+  nid=$(systemd-id128 new 2>/dev/null)
+  if [ "${#nid}" -eq 32 ]; then echo "$nid" > /etc/machine-id.new && mv -f /etc/machine-id.new /etc/machine-id; fi
+  touch /var/lib/bongo/id-seeded; log "pair: new SSH host keys and machine-id for this stick"
+fi
+mkdir -p /root/.ssh; chmod 700 /root/.ssh
+AK=/root/.ssh/authorized_keys
+: > "$AK.new"
+[ -s "$B/config/authorized_keys" ] && { crlf < "$B/config/authorized_keys"; echo; } >> "$AK.new"
+t=; [ "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)" = QEMU ] && t=$(cmdline_get bongo.testkey); [ -n "$t" ] && { echo "$t" | base64 -d 2>/dev/null; echo; } >> "$AK.new"
+grep -E '^(ssh-|ecdsa-|sk-)' "$AK.new" > "$AK" 2>/dev/null; rm -f "$AK.new"; chmod 600 "$AK"
+if [ -s "$AK" ]; then log "pair: $(wc -l < "$AK") ssh key(s) installed"; else log "pair: NOT PAIRED - run Bongo Setup on the Windows PC (no key on the stick)"; fi
+exit 0

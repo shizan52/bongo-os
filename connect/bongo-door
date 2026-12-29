@@ -1,0 +1,176 @@
+#!/usr/bin/python3 -I
+# bongo-door IP : one visitor at the laptop's door on the home network (TCP 24801, started by bongo-beacon; stdin/stdout are the connection).
+#  1. A web browser: the page from which Bongo Link is downloaded - this laptop carries the programs itself (/usr/share/bongo/link).
+#  2. Bongo Link that wants to be allowed (pairing).  Lines of JSON; nothing secret goes over the line:
+#       PC      {"t":"hello","v":1,"name":"MY-PC","os":"Windows","key":"ssh-ed25519 AAAA...","commit":"<sha256 of nonce + key>"}
+#       laptop  {"t":"hello","name":"bongo","id":"..","host":"ssh-ed25519 AAAA...","nonce":"<32 hex>"}
+#       PC      {"t":"open","nonce":"<32 hex>"}
+#     Now both work out the same six digits from both keys and both numbers and show them.  Somebody in between would have to use other keys, so the
+#     digits would differ; the commit stops them from trying numbers until they fit.  "Allow" is pressed on the laptop, "They match" on the PC.
+#       laptop  {"t":"allowed"} or {"t":"denied"}          then the PC's key stands in /boot/bongo/config/authorized_keys (what sshd reads)
+import hashlib, hmac, json, os, re, secrets, socket, subprocess, sys, time
+
+SHARE, KEYS, DESK = '/usr/share/bongo/link', '/boot/bongo/config/authorized_keys', os.environ.get('BONGO_DESK', '/run/bongo/desk.sock')
+HOSTKEY, LOCK = '/etc/ssh/ssh_host_ed25519_key.pub', '/run/bongo/link/pairing'
+IN, OUT = sys.stdin.buffer, sys.stdout.buffer
+PROGS = [('BongoLink.exe', 'Windows 10 and 11', 'Open the file. Nothing else has to be installed.'), ('bongo-link-linux', 'Linux', 'Make it executable, then open it.'), ('BongoLink-mac.zip', 'macOS 12 or newer', 'Unpack it, then right-click the app and choose Open.')]
+
+
+def digits(pc, host, a, b):
+    m = b'bongo-link pairing 1\0' + b'\0'.join(x.encode() for x in (pc, host, a, b))
+    return '%06d' % (int.from_bytes(hashlib.sha256(m).digest()[:8], 'big') % 1000000)
+
+
+def tell(**k):
+    OUT.write(json.dumps(k).encode() + b'\n'); OUT.flush()
+
+
+def hear():
+    ln = IN.readline(8192)
+    if not ln.endswith(b'\n'):
+        raise SystemExit
+    d = json.loads(ln)
+    if not isinstance(d, dict):
+        raise SystemExit
+    return d
+
+
+def key_of(s):                   # "ssh-ed25519 AAAA..." and nothing else
+    m = re.fullmatch(r'(ssh-ed25519) ([A-Za-z0-9+/]{60,80}={0,2})', str(s))
+    return m[0] if m else None
+
+
+def host_key():
+    return ' '.join(open(HOSTKEY).read().split()[:2])
+
+
+def clean(s, n):
+    return re.sub(r'[^\w .()-]', '', str(s))[:n].strip() or 'A computer'
+
+
+def ask(name, osn, code, ip):    # the desktop shows it; the answer comes when somebody presses a button (or after two minutes)
+    s = socket.socket(socket.AF_UNIX); s.settimeout(130); s.connect(DESK)
+    s.sendall(('pair %s\t%s\t%s\t%s\n' % (name, osn, code, ip)).encode())
+    b = b''
+    s.setblocking(True); s.settimeout(1); end = time.time() + 130; peer = socket.socket(fileno=os.dup(0))
+    while time.time() < end and not b.endswith(b'\n'):
+        try:
+            c = s.recv(500)
+            if not c:
+                break
+            b += c
+        except socket.timeout:
+            try:                 # the PC gave up: the question goes away with this connection
+                peer.setblocking(False)
+                if peer.recv(1, socket.MSG_PEEK) == b'':
+                    raise SystemExit
+            except (BlockingIOError, InterruptedError):
+                pass
+            finally:
+                peer.setblocking(True)
+    if b'locked' in b:
+        return None
+    return b.startswith(b'ok') or b'\nok' in b
+
+
+def allow(key, name):
+    try:
+        old = open(KEYS).read().replace('\r', '')
+    except OSError:
+        old = ''
+    if key in old:
+        return
+    os.makedirs(os.path.dirname(KEYS), exist_ok=True)
+    ln = '%s bongo-link:%s:%s' % (key, re.sub(r'[^A-Za-z0-9._-]', '-', name), time.strftime('%Y-%m-%d'))
+    with open(KEYS + '.new', 'w') as f:
+        f.write(old + ('\n' if old and not old.endswith('\n') else '') + ln + '\n'); f.flush(); os.fsync(f.fileno())
+    os.chmod(KEYS + '.new', 0o600); os.replace(KEYS + '.new', KEYS)
+
+
+def pair(d, ip):
+    key, name, osn, commit = key_of(d.get('key')), clean(d.get('name'), 40), clean(d.get('os'), 30), str(d.get('commit', ''))
+    if d.get('t') != 'hello' or not key or not re.fullmatch('[0-9a-f]{64}', commit):
+        return tell(t='error', why='This is not a request from Bongo Link.')
+    os.makedirs(os.path.dirname(LOCK), mode=0o700, exist_ok=True)
+    import fcntl
+    lk = open(LOCK, 'a+')
+    try:
+        fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return tell(t='error', why='The laptop is asking about another computer right now. Try again in a moment.')
+    lk.seek(0); no = [float(x) for x in lk.read().split()][-3:]       # three times "Don't allow" in ten minutes: ten minutes of quiet
+    if len(no) == 3 and time.time() - no[0] < 600:
+        return tell(t='error', why='The laptop refused three requests. Try again in ten minutes.')
+    host = host_key(); b = secrets.token_hex(16)
+    tell(t='hello', v=1, name=socket.gethostname(), id=ident(host), host=host, nonce=b)
+    a = str(hear().get('nonce', ''))
+    if not re.fullmatch('[0-9a-f]{32}', a) or not hmac.compare_digest(hashlib.sha256((a + key).encode()).hexdigest(), commit):
+        return tell(t='error', why='The connection was disturbed. Try again.')
+    yes = ask(name, osn, digits(key, host, a, b), ip)
+    if yes is None:
+        tell(t='error', why='The laptop is locked. Unlock it, then try again.')
+    elif yes:
+        allow(key, name); tell(t='allowed')
+    else:
+        lk.seek(0); lk.truncate(); lk.write(' '.join('%d' % x for x in no[-2:] + [time.time()])); lk.flush(); tell(t='denied')
+
+
+def ident(host):                 # the same number that bongo-beacon answers with
+    h = 1469598103934665603
+    for c in host.split()[1].encode():
+        h = ((h ^ c) * 1099511628211) & (1 << 64) - 1
+    return '%016x' % h
+
+
+def web(first):
+    m = re.match(rb'(GET|HEAD) (\S+) HTTP/1', first); ua = b''
+    while True:                  # the rest of the head
+        ln = IN.readline(8192)
+        if ln.lower().startswith(b'user-agent:'):
+            ua = ln.lower()
+        if ln in (b'\r\n', b'\n', b''):
+            break
+
+    def head(code, typ, n, more=''):
+        OUT.write(('HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n%sX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n' % (code, typ, n, more)).encode())
+    if not m:
+        return head('405 Method Not Allowed', 'text/plain', 0)
+    p = m[2].decode('latin-1').split('?')[0].lstrip('/')
+    if p in [x[0] for x in PROGS] and os.path.isfile(os.path.join(SHARE, p)):
+        f = os.path.join(SHARE, p); head('200 OK', 'application/octet-stream', os.path.getsize(f), 'Content-Disposition: attachment; filename="%s"\r\n' % p)
+        if m[1] == b'GET':
+            OUT.flush()
+            with open(f, 'rb') as r:
+                while c := r.read(1 << 17):
+                    OUT.write(c)
+        return
+    if p:
+        b = b'Not here.\n'; head('404 Not Found', 'text/plain', len(b)); OUT.write(b); return
+    rows = ''
+    for f, osn, how in sorted(PROGS, key=lambda x: x[1].split()[0].lower().encode() not in ua):      # the visitor's own system first
+        q = os.path.join(SHARE, f)
+        if os.path.isfile(q):
+            s = hashlib.sha256(open(q, 'rb').read()).hexdigest()
+            rows += '<li><a href="/%s"><b>%s</b><i>%.0f MB</i><span>%s</span></a><details><summary>Check the file</summary><code>SHA-256 %s</code></details></li>' % (f, osn, os.path.getsize(q) / 1e6, how, s)
+    t = open(os.path.join(SHARE, 'door.html'), encoding='utf-8').read().replace('{{name}}', re.sub(r'[<>&"]', '', socket.gethostname())).replace('{{rows}}', rows or '<li>The programs are not on this laptop.</li>').encode()
+    head('200 OK', 'text/html; charset=utf-8', len(t), "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:\r\n")
+    if m[1] == b'GET':
+        OUT.write(t)
+
+
+def main():
+    first = IN.readline(8192)
+    try:
+        if first.startswith(b'{'):
+            d = json.loads(first)
+            if isinstance(d, dict):
+                pair(d, sys.argv[1] if len(sys.argv) > 1 else '')
+        elif first:
+            web(first)
+        OUT.flush()
+    except (OSError, ValueError, KeyError):
+        pass
+
+
+if __name__ == '__main__':
+    main()

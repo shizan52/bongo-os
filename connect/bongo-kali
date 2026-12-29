@@ -1,0 +1,67 @@
+#!/bin/bash
+# bongo-kali - a complete Kali Linux inside Bongo OS.  Kali's own system - from Kali's official image (Docker Hub
+# kalilinux/kali-rolling; every download is checked against its sha256 digest) and then Kali's own apt archive - lives in
+# /var/lib/bongo/kali and is entered like a container that SHARES the laptop's network, Wi-Fi, Bluetooth, USB and /dev,
+# so the tools work as on Kali itself: monitor mode + injection, raw sockets, USB Wi-Fi / SDR / CAN adapters, Bluetooth.
+# It costs no RAM until it is opened (Start > Kali Linux, or the key K on the desktop).
+#   bongo kali                      a Kali shell (root); offers to install Kali first if it is not there
+#   bongo kali <command ...>        one Kali command, e.g.  bongo kali nmap -sn 192.168.1.0/24
+#   bongo kali gui <program ...>    a Kali program with windows (Wireshark, Burp Suite ...) full screen (bongo gui)
+#   bongo kali install [SET]        SET = headless (default: every command-line tool) | default (Kali's standard set,
+#                                   with the GUI tools) | large | everything | none (only Kali's base system)
+#   bongo kali update | status | remove
+# Inside Kali: D: is /data.  There is no systemd inside, services start with "service NAME start" - e.g. Metasploit's
+# database: service postgresql start; msfdb init.   Kernel side (Bongo kernel): monitor mode, CAN, IEEE 802.15.4,
+# AX.25, Bluetooth, USB serial/Wi-Fi/SDR drivers, netfilter, tun/WireGuard are all there as modules.
+set -uo pipefail
+K=/var/lib/bongo/kali
+. /usr/libexec/bongo/lib-box.sh
+say() { printf '%s\n' "$*"; }
+have() { [ -x "$K/usr/bin/apt-get" ]; }
+fetch_image() { box_fetch kalilinux/kali-rolling latest "$K" || return 1; echo kali > "$K/etc/hostname"; say "Kali's base system is in $K ($(du -sh "$K" | cut -f1))"; }
+inside() { box_in "$K" kali "$@"; }
+
+install_kali() {
+  local set=${1:-headless}
+  case "$set" in headless|default|large|everything|none) ;; *) say "unknown set '$set' (headless|default|large|everything|none)"; return 2 ;; esac
+  if ! have; then say "Downloading Kali Linux (the official image) ..."; fetch_image || return 1; fi
+  local pkg=""; [ "$set" != none ] && pkg="kali-linux-$set"
+  say "Updating Kali${pkg:+ and installing $pkg} - this downloads from Kali's archive and can take a while ..."
+  inside /bin/bash -c "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get -y full-upgrade && ${pkg:+apt-get -y install $pkg kali-menu &&} apt-get clean" \
+    && { echo "$set" > "$K/.bongo-set"; /usr/libexec/bongo/bongo-apps kali > /dev/null 2>&1; say "Kali Linux is ready: bongo kali  (or Start > Kali Linux)"; }
+}
+
+case "${1:-}" in
+  install) shift; install_kali "${1:-headless}" ;;
+  update)  have || { say "Kali is not installed (bongo kali install)"; exit 1; }
+           inside /bin/bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get -y full-upgrade && apt-get clean' ;;
+  status)  if have; then say "Kali Linux: installed in $K ($(du -sh "$K" 2>/dev/null | cut -f1)), tool set: $(cat "$K/.bongo-set" 2>/dev/null || echo none)"
+                         say "$(grep PRETTY_NAME "$K/etc/os-release" | cut -d'"' -f2)"
+           else say "Kali Linux: not installed (bongo kali install)"; fi ;;
+  remove)  have || { say "Kali is not installed"; exit 0; }
+           grep -q " $K/" /proc/mounts && { say "Kali is open somewhere - close it first"; exit 1; }
+           rm -rf "$K"; /usr/libexec/bongo/bongo-apps sync > /dev/null 2>&1; say "Kali Linux removed (your files on D: are untouched)" ;;
+  gui)     shift; have || { say "Kali is not installed (bongo kali install)"; exit 1; }
+           [ $# -gt 0 ] || { say "usage: bongo kali gui <program> [args]"; exit 2; }
+           exec /usr/libexec/bongo/bongo-gui /usr/libexec/bongo/bongo-kali __gui "$@" ;;
+  -h|--help|help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  __gui)   shift; have || exit 1; d=1; grep -qs '^dark=0' /boot/bongo/config/ui.conf && d=0      # inside the window session, as Kali's root: dark or light as the desktop is
+           for v in 3.0 4.0; do
+             f=$K/root/.config/gtk-$v/settings.ini; [ -e "$f" ] && ! grep -qs '^# Bongo OS' "$f" && continue
+             mkdir -p "${f%/*}"; printf '# Bongo OS writes this file: dark or light as the desktop is (without this line it is yours)\n[Settings]\ngtk-application-prefer-dark-theme=%s\n' $d > "$f"
+           done
+           [ -x "$K/usr/bin/dbus-run-session" ] && set -- /usr/bin/dbus-run-session -- "$@"
+           inside /usr/bin/env QT_QPA_PLATFORM='wayland;xcb' QT_QPA_PLATFORMTHEME=gtk3 GDK_BACKEND=wayland,x11 XDG_CURRENT_DESKTOP=Bongo XDG_SESSION_TYPE=wayland NO_AT_BRIDGE=1 "$@" ;;
+  __user)  shift; have || exit 1; BOX_USER=1 inside "$@" ;;              # (bongo-apps) a program that was installed from a .deb or .rpm file: as the user "bongo"
+  __pkg)   shift; have || exit 1; BOX_PKG=1 inside "$@" ;;               # (bongo-apps) installs or removes a package from a .deb or .rpm file: rights that end at the box's walls
+  __base)  have && exit 0; fetch_image ;;                                # (bongo-apps) only the base system: .deb files are installed into it
+  "")      if ! have; then
+             say "Kali Linux is not installed yet. It needs about 1.5 GB of download and 5 GB on C: (every command-line tool)."
+             read -r -p "Install it now? [Y/n] " a; case "$a" in n*|N*) exit 0 ;; esac
+             install_kali headless || { read -r -p "Press Enter to close" _; exit 1; }
+           fi
+           clear 2>/dev/null; say "Kali Linux on Bongo OS - type exit (or Ctrl+D) to go back. Your files: /data"
+           inside /bin/bash -l ;;
+  *)       have || { say "Kali is not installed (bongo kali install)"; exit 1; }
+           inside "$@" ;;
+esac

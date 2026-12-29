@@ -1,0 +1,16 @@
+#!/bin/bash
+# bongo power off | reboot | status      PID 1 (bongo-init, or systemd) does the clean-up (stops services, unmounts disks), then the machine goes down.
+. /usr/libexec/bongo/lib.sh
+case "$1" in
+  off|poweroff|shutdown)
+    step "Power off requested"
+    echo "Shutting down - the machine will switch off in a few seconds."
+    if [ "$(pid1)" = systemd ]; then systemctl --no-block poweroff; else /usr/libexec/bongo/bongo-init ctl poweroff; fi ;;
+  reboot|restart)
+    step "Reboot requested"
+    echo "Restarting - the machine will be back in about half a minute."
+    if [ "$(pid1)" = systemd ]; then systemctl --no-block reboot; else /usr/libexec/bongo/bongo-init ctl reboot; fi ;;
+  status|"")
+    echo "up $(up) s; boot took $(cat /run/bongo/boot.seconds 2>/dev/null || echo '?') s" ;;
+  *) echo "usage: bongo power off|reboot|status" ;;
+esac

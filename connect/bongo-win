@@ -1,0 +1,183 @@
+#!/bin/bash
+# bongo-win - Windows programs on Bongo OS through Wine (winehq.org; 64- and 32-bit). Each program has its own windows, with
+# the Bongo taskbar below them (a bongo gui session). Costs no RAM until a Windows program runs.
+#   bongo win FILE.exe|.msi|.bat|.lnk [args]   run or install a Windows program (Files opens these with it)
+#   bongo win                                  a Windows desktop in a window: its Start menu = the programs you installed
+#   bongo win cfg                              Wine settings (Windows version, drives, graphics)
+#   bongo win cmd [args]                       the Windows command prompt in this terminal (the Terminal app's Windows profile)
+#   bongo win install                          gets Wine (+ Mono and Gecko for .NET and web views)
+#   bongo win app FILE.lnk|.exe [args]         the same as "bongo win FILE" (Start entries)
+#   bongo win warm                             starts Windows' own services for a program that is about to be opened
+# Windows programs run as the user "bongo", never as root: they can use the files in D:'s own folders (Desktop, Documents, Downloads, Music,
+# Pictures, Videos), not the system. They see C: = /home/bongo/.wine/drive_c and D: = your D: (/data), so installers and downloads land where you look.
+# Kernel side (Bongo kernel): 32-bit programs (IA32 emulation), ntsync (fast Windows-style locks), binfmt_misc.
+# With BONGO_SAY=FILE (the desktop) what happens is written there: "say TEXT", "pct N", "err TEXT" (home/ui_open.inc).
+set -u
+L=/usr/libexec/bongo; H=/home/bongo; W=$H/.wine; ME=$L/bongo-win
+say() { if [ -n "${BONGO_SAY:-}" ]; then echo "say $*" >> "$BONGO_SAY"; else echo "$*"; fi; }
+bad() { if [ -n "${BONGO_SAY:-}" ]; then echo "err $*" >> "$BONGO_SAY"; else echo "bongo win: $*" >&2; fi; exit 1; }
+
+# ------------------------------------------------------------------ as root: everything is there, then on as the user
+if [ "$EUID" = 0 ]; then
+  # "bongo win FILE" typed in the Terminal: the desktop opens it, as a double click in Files does
+  if [ $# = 1 ] && [ -f "$1" ] && [ -z "${BONGO_VT:-}" ] && [ -p /run/bongo/home-open ] && pidof bongo-home > /dev/null; then
+    case $(tty 2> /dev/null) in /dev/tty[0-9]*) ;; *) f=$(realpath -- "$1"); printf 'win\t%s\n' "$f" > /run/bongo/home-open; echo "${f##*/} opens on the screen."; exit 0 ;; esac
+  fi
+  # opened from the desktop, on console N: its display :N is made now, before anything of Windows starts (bongo-vt), so all of it knows its screen
+  case "${1:-}" in also|warm|cmd|install|-h|--help) ;; *) [ -n "${BONGO_VT:-}" ] && [ -z "${BONGO_X:-}" ] && BONGO_X_NOW=1 exec "$L/bongo-vt" x "$BONGO_VT" bongo "$ME" "$@" ;; esac
+  as_user() { setpriv --reuid=bongo --regid=bongo --init-groups --no-new-privs -- env -i HOME=$H USER=bongo LOGNAME=bongo SHELL=/bin/bash PATH=/usr/local/bin:/usr/bin TERM="${TERM:-linux}" LANG=en_US.UTF-8 TMPDIR=/tmp ${V:-} "$@"; }
+  told() {                                                  # what bongo-apps prints -> lines for the desktop's window, or words in a terminal
+    local k t p
+    while IFS= read -r t; do
+      k=${t#@ }; t=${k#* }; k=${k%% *}
+      case $k in
+        progress) p=${t%% *}; t=${t#* }; if [ -n "${BONGO_SAY:-}" ]; then printf 'pct %s\nsay %s\n' "$p" "$t" >> "$BONGO_SAY"; else printf '\r%3s %%  %-70s' "$p" "$t"; fi ;;
+        error) [ -n "${BONGO_SAY:-}" ] || echo; bad "$t" ;;
+        done) [ -n "${BONGO_SAY:-}" ] && echo 'pct -1' >> "$BONGO_SAY" || echo ;;
+      esac
+    done
+  }
+  # What programs have written into Windows' registry for its next start. 1: an installer left work (RunOnce); without a screen that work would make Windows'
+  # desktop without one, and no program could show a window: then nothing is started ahead. 2: a program brought a service that starts with Windows, and
+  # everything waits until it runs (Google's updater: 6.5 s at every start of every program). "fix", while Windows is not running: updaters start only when
+  # they are asked for, the others 2 s after Windows, beside the program
+  look() {
+    python3 -I -S - "$W/system.reg" "${1:-}" 2> /dev/null <<'P'
+import os, re, sys
+f, fix = sys.argv[1:3]
+with open(f, 'rb') as h:
+    d = h.read()
+r = 0; new = []; at = 0
+for k in (b'RunOnce]', b'Runonce]', b'runonce]', b'RUNONCE]'):
+    i = d.find(k)
+    while i >= 0:
+        j = d.find(b'\n', i) + 1
+        while d[j:j + 1] == b'#':
+            j = d.find(b'\n', j) + 1
+        r |= d[j:j + 1] in (b'"', b'@')
+        i = d.find(k, i + 8)
+i = d.find(b'"ImagePath"=')
+while i >= 0:
+    a = d.rfind(b'\n[', 0, i) + 1; b = d.find(b'\n[', i); b = len(d) if b < 0 else b; w = d.find(b'\n', i)
+    l = d[a:b].lower(); t = re.search(rb'"type"=dword:([0-9a-f]+)', l)
+    if b'\\\\services\\\\' in l.split(b']')[0] and b'"start"=dword:00000002' in l and b'"delayedautostart"=dword:00000001' not in l and t and int(t.group(1), 16) & 0x30 \
+       and not re.match(rb'"imagepath"=(str\(\d\):)?"(\\")?(c:\\\\windows\\\\|%systemroot%|%windir%|\\\\systemroot|system32)', d[i:w].lower()):
+        if fix:
+            if re.search(rb'updat|maintenance|elevation|adobearm', l.split(b']')[0] + d[i:w].lower()):
+                new += [d[at:a], re.sub(rb'(?i)"start"=dword:00000002', b'"Start"=dword:00000003', d[a:b])]
+            else:
+                new += [d[at:i], b'"DelayedAutoStart"=dword:00000001\n', d[i:b]]
+            at = b
+        else:
+            r |= 2
+    i = d.find(b'"ImagePath"=', b)
+if new:
+    s = os.stat(f)
+    with open(f + '.new', 'wb') as h:
+        h.write(b''.join(new) + d[at:]); os.fchown(h.fileno(), s.st_uid, s.st_gid); os.fchmod(h.fileno(), s.st_mode & 0o777)
+    os.rename(f + '.new', f)
+sys.exit(r)
+P
+  }
+  case "${1:-}" in
+    install) exec "$L/bongo-apps" wine-ready ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  esac
+  if ! command -v wine > /dev/null || [ ! -e "$W/.bongo-4" ]; then
+    [ -t 0 ] && [ -z "${BONGO_SAY:-}" ] && ! command -v wine > /dev/null && { echo "Windows programs need Wine (about 1 GB of download, 3 GB on C:)."; read -r -p "Get it now? [Y/n] " a; case "$a" in n*|N*) exit 0 ;; esac; }
+    "$L/bongo-apps" wine-ready | told || exit 1
+    command -v wine > /dev/null && [ -d "$W/drive_c" ] || bad "Windows programs could not be prepared. Check the internet and try again."
+  fi
+  [ -e /dev/ntsync ] || modprobe ntsync 2> /dev/null         # Wine 10.16+ uses /dev/ntsync when it is there
+  once=1; pgrep -u bongo -x wineserver > /dev/null || { look; once=$?; [ $((once & 2)) = 0 ] || { look fix; once=$?; }; }      # (it runs already: nothing to start ahead)
+  case "${1:-}" in
+    cmd) as_user "$ME" "$@"; exit ;;
+    warm) [ $((once & 1)) = 1 ] || as_user "$ME" __warm > /dev/null 2>&1 < /dev/null; exit ;;
+    also)                                                    # one more program in the window session that is open (the desktop calls this)
+      for p in $(pgrep -u bongo -f 'bongo-win __ap[p]') ''; do [ -n "$p" ] || exit 1; [ -z "${3:-}" ] || tr '\0' '\n' < "/proc/$p/environ" | grep -qx "WAYLAND_DISPLAY=.*/wayland-$3" && break; done; V=
+      for v in DISPLAY XAUTHORITY WAYLAND_DISPLAY XDG_RUNTIME_DIR; do V+=" $v=$(tr '\0' '\n' < "/proc/$p/environ" | sed -n "s/^$v=//p" | head -n1)"; done
+      as_user "$ME" __also "$2"; exit ;;
+    "")  size=$(head -n1 /sys/class/drm/card*-eDP-1/modes 2> /dev/null | head -n1)
+         exec "$L/bongo-apps" win-gui "$ME" __run wine explorer "/desktop=shell,${size:-1920x1080}" ;;      # "shell": Wine draws a Start menu and a taskbar; it fits itself above ours
+    cfg) set -- "$ME" __app winecfg.exe ;;
+    app) shift; set -- "$ME" __app "$@" ;;
+    *)   f=$1; shift; [ -e "$f" ] && f=$(realpath -- "$f"); set -- "$ME" __app "$f" "$@"
+         [ -e "$f" ] && ! setpriv --reuid=bongo --regid=bongo --init-groups -- test -r "$f" && bad "This file cannot be opened from here. Move it to Downloads and try again." ;;
+  esac
+  if [ "${BONGO_X:-0}" != 0 ]; then V=" DISPLAY=:$BONGO_X XAUTHORITY=${XAUTHORITY:-}"; as_user "$ME" __warm > /dev/null 2>&1 < /dev/null 40>&- 41>&- & V=      # Windows' services start beside the window session, not after it
+  elif [ $((once & 1)) = 0 ]; then as_user "$ME" __warm > /dev/null 2>&1 < /dev/null & fi
+  case "${3:-}" in *.[Mm][Ss][Ii]) [ -z "${BONGO_SAY:-}" ] || { ( sleep 2.5; echo 'say It installs without asking anything. This can take a minute ...' >> "$BONGO_SAY" ) > /dev/null 2>&1 < /dev/null 40>&- 41>&- & } ;; esac      # (nobody reads it when a window has come)
+  BONGO_GUI_MAX=c exec "$L/bongo-apps" win-gui "$@"           # windows open in the size that the program chose, as in Windows (an installer's box would look lost at full size), in the middle
+fi
+
+# ------------------------------------------------------------------ as the user "bongo"
+export WINEPREFIX=$W WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d"
+[ -r /usr/share/bongo/wine-fonts/fonts.conf ] && export FONTCONFIG_FILE=/usr/share/bongo/wine-fonts/fonts.conf      # every Windows process opens every font there is: not all 700 of them (see there)
+# Installers made with WiX that add a Windows Firewall rule (Mouse without Borders and many more) stop and roll everything
+# back under Wine: Wine has no firewall programming interface (error 0x80004001). A firewall rule means nothing here, so
+# such an installer runs from a copy without those two steps (C:\windows\temp\bongo-msi); every other step stays.
+msi_fix() {
+  local f=$1 t n
+  grep -a -q 'WixSchedFirewallExceptionsInstall' "$f" 2> /dev/null || { echo "$f"; return; }
+  t=$WINEPREFIX/drive_c/windows/temp/bongo-msi; n=$(basename "$f")
+  rm -rf "$t"; mkdir -p "$t" && cp -- "$f" "$t/$n" || { echo "$f"; return; }
+  if ( cd "$t" \
+       && wine msidb -d "$n" -f 'C:\windows\temp\bongo-msi' -e InstallExecuteSequence > /dev/null 2>&1 \
+       && grep -v -E '^WixSchedFirewallExceptions(Install|Uninstall)[[:space:]]' InstallExecuteSequence.idt > ies.idt \
+       && mv -f ies.idt InstallExecuteSequence.idt \
+       && wine msidb -d "$n" -f 'C:\windows\temp\bongo-msi' -i InstallExecuteSequence.idt > /dev/null 2>&1 ); then
+    echo "$t/$n"
+  else
+    echo "$f"
+  fi
+}
+# the Windows programs of this window session that still run (not Wine's own helpers, nor services, which stay in the background)
+left() {
+  local e p n svc
+  svc=$(grep -a '^"ImagePath"' "$WINEPREFIX/system.reg" 2> /dev/null | grep -aoi '[^\\"]*\.exe' | grep -vi '^msiexec' | tr 'A-Z' 'a-z')
+  for e in $(grep -lzx "DISPLAY=$DISPLAY" /proc/[0-9]*/environ 2> /dev/null); do
+    p=${e%/environ}
+    case $(readlink "$p/exe") in *wine*) ;; *) continue ;; esac
+    { IFS= read -r -d '' n < "$p/cmdline"; } 2> /dev/null; n=${n##*\\}; n=${n,,}
+    case $n in
+      ''|*wineserver|services.exe|winedevice.exe|conhost.exe|start.exe|winemenubuilder.exe) continue ;;
+      explorer.exe) tr '\0' ' ' < "$p/cmdline" 2> /dev/null | grep -q '/desktop' && continue ;;
+      cmd.exe) [[ $(tr '\0' ' ' < "$p/cmdline" 2> /dev/null) =~ cmd\.exe\ /q\ *$ ]] && continue ;;      # (ours: __warm)
+    esac
+    grep -qxF -- "$n" <<< "$svc" || return 0
+  done
+  return 1
+}
+run() { case "${1,,}" in *.msi) local m; m=$(msi_fix "$1"); shift; wine msiexec /i "$m" "$@" ;; *) wine start $WAIT /unix "$@" ;; esac; }
+case "${1:-}" in
+  __first)                                                  # the first start: Windows' C:, D: put in, text and buttons as big as Windows has them on such a screen (Wine settings > Graphics changes it)
+    [ -d "$W/drive_c" ] || wineboot -u
+    [ -e "$W/dosdevices/d:" ] || ln -sfn /data "$W/dosdevices/d:"
+    grep '^"LogPixels"' "$W/user.reg" 2> /dev/null | grep -qv ':00000060' || wine reg add 'HKCU\Control Panel\Desktop' /v LogPixels /t REG_DWORD /d "$(/usr/libexec/bongo/bongo-scale dpi 2> /dev/null || echo 120)" /f
+    mkdir -p "$W/drive_c/windows/Fonts"; ln -sfn /usr/share/bongo/wine-fonts/*.ttf "$W/drive_c/windows/Fonts/"      # English and Bangla letters in one font, as Windows has them (tools/fonts/windows_fonts.py)
+    wine regedit /S 'Z:\usr\share\bongo\wine.reg'         # window frames from Bongo, smooth text, a font for every Windows font name, Bangla / Hindi / Arabic letters in every font
+    rm -rf "$W/bongo-fonts"; mkdir -p "$W/bongo-fonts"     # of the 620 Noto files, one upright and one bold face for each script
+    for n in Sans Serif SansMono SansArabic NaskhArabic SansDevanagari SerifDevanagari SansBengali SerifBengali SansTamil SansTelugu SansGujarati SansGurmukhi SansKannada SansMalayalam SansOriya SansSinhala SansThai \
+             SansLao SansKhmer SansMyanmar SansHebrew SansArmenian SansGeorgian SansEthiopic SansMongolian SerifTibetan SansSymbols SansSymbols2 SansMath; do
+      for k in Regular Bold; do [ -e "/usr/share/fonts/noto/Noto$n-$k.ttf" ] && ln -s "/usr/share/fonts/noto/Noto$n-$k.ttf" "$W/bongo-fonts/"; done
+    done
+    fc-cache "$W/bongo-fonts"; wineserver -w
+    sed -i '/="Z:\\\\usr\\\\share\\\\fonts\\\\/d' "$W/system.reg" "$W/user.reg"      # Wine's own list of the fonts outside C: it remembers all it has ever seen, and writes a new one at the next start
+    rm -f "$W/.bongo-dpi" "$W"/.bongo-[1-3]; : > "$W/.bongo-4" ;;
+  __warm) sleep 14 | wine cmd /q ;;                          # (a program without a window that waits: as long as it is there, the services stay)
+  __run) shift; exec "$@" ;;
+  __app)                                                    # inside the window session
+    shift; f=${1:-}; shift
+    if [ -n "${BONGO_WIN_CWD:-}" ] && [ -d "$BONGO_WIN_CWD" ]; then cd "$BONGO_WIN_CWD"; else d=$(dirname "$f"); [ -d "$d" ] && cd "$d"; fi
+    for e in /proc/[0-9]*/cmdline; do                        # Windows' desktop was made by something without a screen: away with it, this program makes a new one
+      { IFS= read -r -d '' n < "$e"; } 2> /dev/null; case $n in *'\explorer.exe') tr '\0' '\n' < "${e%cmdline}environ" 2> /dev/null | grep -q '^DISPLAY=:' || kill "$(basename "${e%/cmdline}")" 2> /dev/null ;; esac
+    done
+    WAIT=/wait run "$f" "$@" 2> /dev/null
+    rc=$?
+    while left; do sleep 0.5; done                           # an installer often hands over to a second program and ends: the session stays for it
+    exit $rc ;;
+  __also) shift; d=${BONGO_WIN_CWD:-}; [ -d "$d" ] || d=$(dirname "$1"); [ -d "$d" ] && cd "$d"; WAIT= run "$@" > /dev/null 2>&1 < /dev/null ;;
+  cmd) shift; exec wine cmd "$@" ;;
+  msi-fix) msi_fix "${2:-}" ;;
+  *) echo "bongo win: this needs the administrator (root)"; exit 1 ;;
+esac

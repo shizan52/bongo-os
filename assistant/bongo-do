@@ -1,0 +1,11 @@
+#!/usr/bin/python3 -I
+# bongo-do - "volume 40", "why is it slow", "remind me in 10 minutes to drink water": the computer does what the sentence says (/usr/lib/bongo/bongo_do.py).
+#   bongo-do [--yes] WORDS ...    bongo-do serve (Start talks to it)    bongo-do --hits WORDS (what would it do?)
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, '/usr/lib/bongo')
+import bongo_do
+try:
+    sys.exit(bongo_do.main(sys.argv[1:]))
+except KeyboardInterrupt:
+    sys.exit(130)

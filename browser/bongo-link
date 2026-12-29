@@ -1,0 +1,11 @@
+#!/bin/bash
+# bongo-link ADDRESS - a link in any program opens in Freedom, the Bongo OS web browser. It is the system's default for web addresses
+# (/etc/xdg/mimeapps.list -> freedom.desktop), so xdg-open, GTK, Qt and Windows programs (Wine asks xdg-open) all come here.
+# The desktop reads the address from its pipe, checks it again and opens it; nothing else can be done through that pipe.
+P=/run/bongo/links
+u=${1:-}
+case $u in http://?*|https://?*) ;; *) echo "bongo-link: not a web address" >&2; exit 2 ;; esac
+case $u in *[[:space:][:cntrl:]]*) echo "bongo-link: an address has no spaces" >&2; exit 2 ;; esac
+[ ${#u} -le 2000 ] || { echo "bongo-link: the address is too long" >&2; exit 2; }
+[ -p $P ] && [ -w $P ] || { echo "bongo-link: the Bongo desktop is not running" >&2; exit 1; }
+exec timeout 3 /bin/bash -c 'printf "%s\n" "$1" > "$2"' _ "$u" $P            # (it waits only when no desktop reads the pipe)

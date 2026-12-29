@@ -1,0 +1,15 @@
+#!/bin/sh
+# bongo-media - the Bongo media player: mpv (github.com/mpv-player/mpv) on FFmpeg (github.com/FFmpeg/FFmpeg), built from source by
+# tools/media/build-media.sh.  Plays videos, music, folders and playlists full screen, straight to the display (DRM) with ALSA sound.
+# Bongo starts it on its own console (openvt); when it ends you are back on the home screen.
+#   bongo-media FILE|FOLDER ...     (no argument: everything in Data (D:) > Videos)
+# Keys: Space pause | Left/Right 5 s | Up/Down 1 min | 9/0 volume | m mute | Enter next | Esc or q close
+M=/usr/libexec/bongo-media
+[ -x "$M/bin/mpv" ] || { echo "bongo-media: the media player is not installed" >&2; exit 1; }
+export LD_LIBRARY_PATH="$M/lib" ALSA_CONFIG_DIR="$M/share/alsa" ALSA_CONFIG_PATH="$M/share/alsa/alsa.conf" FONTCONFIG_FILE="$M/fonts/fonts.conf"
+[ $# -eq 0 ] && set -- /data/Videos
+clear 2>/dev/null
+exec "$M/bin/mpv" --no-config --input-conf="$M/input.conf" --vo=drm --ao=alsa --hwdec=no --keep-open=no --idle=no \
+  --osd-font="Inter" --osd-font-size=36 --term-osd-bar --audio-display=embedded-first \
+  --osd-playing-msg='${filename}     Space pause   Left/Right seek   9/0 volume   Esc close' --osd-playing-msg-duration=4000 \
+  --term-playing-msg='Playing: ${filename}     (Space pause, Left/Right seek, 9/0 volume, Esc close)' -- "$@"

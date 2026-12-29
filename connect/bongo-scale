@@ -1,0 +1,18 @@
+#!/bin/bash
+# bongo-scale - how much bigger text and buttons of programs should be on this screen: 1, 1.25, 1.5 ... (as Windows would propose it).
+# From the size and the resolution of the screen; remembered for this start in /run/bongo/scale.   bongo-scale dpi: the same in dots per inch (96 = 1)
+C=/run/bongo/scale; s=
+[ -r $C ] && read -r s < $C
+if [ -z "$s" ]; then
+  for e in /sys/class/drm/card*-*; do                                      # the built-in screen first (eDP, LVDS, DSI), then the others
+    [ -r "$e/status" ] || continue; read -r st < "$e/status"; [ "$st" = connected ] || continue; read -r m < "$e/modes" || continue
+    read -r cm _ < <(od -An -tu1 -j21 -N2 "$e/edid" 2>/dev/null); case "$e" in *eDP*|*LVDS*|*DSI*) p=0 ;; *) p=1 ;; esac
+    echo "$p ${m%x*} ${m#*x} ${cm:-0}"
+  done | sort -n | { read -r _ w h cm || { w=0; h=0; cm=0; }; h=${h%%[!0-9]*}
+    if [ "${cm:-0}" -ge 15 ] && [ "$w" -gt 0 ]; then q=$(( (w * 254 * 4 * 8 / (cm * 1000) + 50) / 100 ))      # quarters: (dots per inch * 0.8) / 100, to the nearest one
+    elif [ "$h" -ge 2000 ]; then q=8; elif [ "$h" -ge 1400 ]; then q=6; else q=4; fi
+    [ $q -lt 4 ] && q=4; [ $q -gt 12 ] && q=12
+    case $((q % 4)) in 0) f= ;; 1) f=.25 ;; 2) f=.5 ;; 3) f=.75 ;; esac; echo "$((q / 4))$f"; } > /tmp/.bongo-scale.$$ 2>/dev/null
+  read -r s < /tmp/.bongo-scale.$$; rm -f /tmp/.bongo-scale.$$; s=${s:-1}; [ -w /run/bongo ] && echo "$s" > $C
+fi
+if [ "${1:-}" = dpi ]; then case "$s" in *.*) a=${s%.*}; b=${s#*.}; [ ${#b} = 1 ] && b=${b}0 ;; *) a=$s; b=0 ;; esac; echo $(( (a * 100 + 10#$b) * 96 / 100 )); else echo "$s"; fi

@@ -1,0 +1,134 @@
+#!/bin/bash
+# bongo-ai-engine - Bongo AI's engines, with the parts for every kind of processor (they choose at the start) and for the graphics chip (Vulkan):
+#   llama.cpp              (github.com/ggml-org/llama.cpp, MIT)          text chat + image understanding  -> llama-server, llama-bench
+#   stable-diffusion.cpp   (github.com/leejet/stable-diffusion.cpp, MIT) image generation                 -> sd-cli / sd-server
+#   bongo-ai-engine get       the ready-made programs of their makers, about 75 MB (measured: as fast as the ones built here)
+#   bongo-ai-engine build     instead: build tools from Arch, the pinned sources from GitHub, build, install (1-2 hours on 2 cores; the desktop stays usable)
+#   bongo-ai-engine status    what is installed and how it was built
+#   bongo-ai-engine remove    removes the engines and their sources (the models in D:\AI stay)
+# Installs to /usr/local/lib/bongo-ai/bin.  Log: /var/log/bongo-ai-build.log.  Used by bongo-ai (the AI app's helper).
+set -u
+LLAMA_REPO=https://github.com/ggml-org/llama.cpp
+LLAMA_TAG=v1.2.0
+SD_REPO=https://github.com/leejet/stable-diffusion.cpp
+SD_TAG=master-1254-25168e5
+SRC=/var/cache/bongo-ai/src
+OUT=/usr/local/lib/bongo-ai
+LOG=/var/log/bongo-ai-build.log
+TOOLS="gcc make cmake ninja git python shaderc vulkan-headers vulkan-tools spirv-headers"   # python: the Vulkan shader compiler's build needs it
+SWAP=/var/cache/bongo-ai/build.swap
+
+say() { printf '%s\n' "$*"; printf '%s %s\n' "$(date '+%F %T')" "$*" >> $LOG; }
+
+gpu_pkg() {                                   # the Vulkan driver for this computer's graphics chip (none = CPU only)
+  local v
+  for d in /sys/class/drm/renderD*/device/vendor; do
+    [ -r "$d" ] || continue
+    v=$(cat "$d")
+    case $v in
+      0x8086) echo vulkan-intel; return ;;
+      0x1002) echo vulkan-radeon; return ;;
+      0x10de) [ -e /usr/lib/libnvidia-glcore.so* ] 2> /dev/null && echo nvidia-utils; return ;;
+    esac
+  done
+}
+
+fetch() {                                     # fetch DIR REPO TAG: a shallow copy of exactly that release
+  if [ -d "$1/.git" ] && [ "$(git -C "$1" describe --tags --exact-match 2> /dev/null)" = "$3" ]; then return 0; fi
+  rm -rf "$1"
+  git clone -q --depth 1 --branch "$3" --recurse-submodules --shallow-submodules "$2" "$1"
+}
+
+swap_on() {                                    # a short-lived swap file so a big C++ file cannot run out of memory while it builds
+  [ "$(awk 'NR > 1' /proc/swaps | wc -l)" -gt 0 ] && return 0
+  [ "$ram" -ge 8000 ] && return 0
+  rm -f $SWAP
+  fallocate -l 2G $SWAP 2>> $LOG && chmod 600 $SWAP && mkswap $SWAP >> $LOG 2>&1 && swapon $SWAP 2>> $LOG \
+    && say "added a 2 GB swap file for the build (removed at the end)" || rm -f $SWAP
+}
+swap_off() { [ -f $SWAP ] || return 0; swapoff $SWAP 2> /dev/null; rm -f $SWAP; }
+CG=/sys/fs/cgroup/bongo-build
+fence() {                                      # the build gets a memory ceiling and a low CPU share: the desktop stays usable, a too-big
+  local hi                                     # compile step is slowed (and in the worst case stopped) instead of freezing the computer
+  [ -d /sys/fs/cgroup ] && grep -qw memory /sys/fs/cgroup/cgroup.controllers 2> /dev/null || return 0
+  echo "+memory +cpu" > /sys/fs/cgroup/cgroup.subtree_control 2> /dev/null
+  mkdir -p $CG 2> /dev/null || return 0
+  hi=$(( (ram - 700) * 1048576 ))
+  echo $hi > $CG/memory.high 2> /dev/null; echo $(( hi + 300 * 1048576 )) > $CG/memory.max 2> /dev/null
+  echo 1536M > $CG/memory.swap.max 2> /dev/null; echo 20 > $CG/cpu.weight 2> /dev/null
+  echo $$ > $CG/cgroup.procs 2> /dev/null && say "build limited to $(( ram - 700 )) MB of memory (the desktop keeps the rest)"
+}
+unfence() { [ -d $CG ] || return 0; echo $$ > /sys/fs/cgroup/cgroup.procs 2> /dev/null; rmdir $CG 2> /dev/null; }
+cleanup() { unfence; swap_off; }
+
+build() {
+  mkdir -p $SRC $OUT/bin
+  : > $LOG
+  local gp vk=OFF ram j
+  trap cleanup EXIT
+  gp=$(gpu_pkg)
+  say "Bongo AI engines: getting the build tools from Arch${gp:+ (and the $gp graphics driver)} ..."
+  if [ -n "$(pacman -T $TOOLS $gp 2> /dev/null)" ]; then           # only when something is missing (a full update takes a while)
+    pacman -Syu --needed --noconfirm $TOOLS $gp >> $LOG 2>&1 || { say "FAILED: could not get the build tools (internet?)"; return 1; }
+  fi
+  if [ -n "$gp" ] && command -v vulkaninfo > /dev/null && XDG_RUNTIME_DIR=/run vulkaninfo --summary 2>> $LOG | grep -q 'deviceType.*GPU'; then vk=ON; fi
+  ram=$(awk '/MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
+  j=$(( ram / 1500 )); [ $j -lt 1 ] && j=1; [ $j -gt "$(nproc)" ] && j=$(nproc)      # big C++ files need ~1.5 GB each
+  say "CPU: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //') ($(nproc) threads)  GPU (Vulkan): $vk  parallel jobs: $j"
+  swap_on; fence
+  export CMAKE_BUILD_PARALLEL_LEVEL=$j          # also for the sub-builds (the Vulkan shader compiler), which would otherwise use every core
+
+  say "1/2 llama.cpp $LLAMA_TAG: downloading the source ..."
+  fetch $SRC/llama.cpp $LLAMA_REPO $LLAMA_TAG >> $LOG 2>&1 || { say "FAILED: could not download llama.cpp"; return 1; }
+  say "1/2 llama.cpp: building (tuned for this CPU) ..."
+  cmake -S $SRC/llama.cpp -B $SRC/llama.cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DGGML_VULKAN=$vk \
+        -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+        >> $LOG 2>&1 \
+    && { [ $vk = OFF ] || nice -n 10 ninja -C $SRC/llama.cpp/build -j 1 ggml-vulkan-shaderc-build >> $LOG 2>&1; } \
+    && nice -n 10 ninja -C $SRC/llama.cpp/build -j $j llama-server llama-bench >> $LOG 2>&1 \
+    || { say "FAILED: llama.cpp did not build - see $LOG"; return 1; }
+  install -m 0755 -s $SRC/llama.cpp/build/bin/llama-server $SRC/llama.cpp/build/bin/llama-bench $OUT/bin/
+
+  say "2/2 stable-diffusion.cpp $SD_TAG: downloading the source ..."
+  fetch $SRC/sd.cpp $SD_REPO $SD_TAG >> $LOG 2>&1 || { say "FAILED: could not download stable-diffusion.cpp"; return 1; }
+  say "2/2 stable-diffusion.cpp: building ..."
+  cmake -S $SRC/sd.cpp -B $SRC/sd.cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DSD_VULKAN=$vk \
+        -DSD_BUILD_SHARED_LIBS=OFF -DSD_OPENSSL=OFF -DSD_WEBP=OFF -DSD_WEBM=OFF >> $LOG 2>&1 && nice -n 10 ninja -C $SRC/sd.cpp/build -j $j >> $LOG 2>&1 \
+    || { say "FAILED: stable-diffusion.cpp did not build - see $LOG"; return 1; }
+  local n=0 f
+  for f in sd-cli sd sd-server; do
+    [ -x $SRC/sd.cpp/build/bin/$f ] && { install -m 0755 -s $SRC/sd.cpp/build/bin/$f $OUT/bin/; n=$((n + 1)); }
+  done
+  [ $n -gt 0 ] || { say "FAILED: stable-diffusion.cpp built no program"; return 1; }
+
+  { echo "llama.cpp=$LLAMA_TAG"; echo "stable-diffusion.cpp=$SD_TAG"; echo "vulkan=$vk"; local isa=sse f; for f in avx avx2 avx512f; do grep -m1 '^flags' /proc/cpuinfo | grep -qw $f && isa=$f; done; echo "native=$isa"
+    echo "built=$(date '+%F %T')"; } > $OUT/VERSION
+  say "DONE: the engines are ready ($(ls $OUT/bin | tr '\n' ' '))"
+}
+
+get() {                                        # the ready-made programs, checked against the sums of the versions that were tested
+  local d=/var/cache/bongo-ai/get n=$OUT.new f u h; : > $LOG; rm -rf "$n"; mkdir -p $d "$n/bin" "$n/llama" "$n/sd"
+  while read -r f h u; do
+    say "getting $f ..."
+    [ "$(sha256sum "$d/$f" 2> /dev/null | cut -d' ' -f1)" = "$h" ] || curl -fsSL --retry 4 -C - -o "$d/$f" "$u" 2>> $LOG || { rm -f "$d/$f"; curl -fsSL --retry 4 -o "$d/$f" "$u" 2>> $LOG; } || { say "FAILED: could not download the AI engine (internet?)"; return 1; }
+    [ "$(sha256sum "$d/$f" | cut -d' ' -f1)" = "$h" ] || { rm -f "$d/$f"; say "FAILED: the download of the AI engine was damaged. Please try again."; return 1; }
+  done <<'X'
+llama.tar.gz cf3808175fe69d93f2b5283a9585638603cb61a7b4e6bb7e03fc2f8994ebddd5 https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-ubuntu-vulkan-x64.tar.gz
+sd.zip edbdde9eb410dd92013892469b4bd33f85f58c7bf38caa6d56418640c367dad6 https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1254-25168e5/sd-master-25168e5-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip
+X
+  say "unpacking ..."
+  bsdtar -xf $d/llama.tar.gz -C "$n/llama" --strip-components 1 2>> $LOG && bsdtar -xf $d/sd.zip -C "$n/sd" 2>> $LOG || { say "FAILED: could not unpack the AI engine (is the disk full?)"; return 1; }
+  ( cd "$n/llama" && for f in *; do case $f in llama-server|llama-bench|LICENSE|libggml-rpc.so|libllama.so*|libllama-common.so*|libllama-server-impl.so|libllama-bench-impl.so|libmtmd.so*|libggml*.so*) [ "$f" = libggml-rpc.so ] && rm -f "$f" ;; *) rm -rf "$f" ;; esac; done )
+  rm -f "$n"/sd/start-server.*; chmod -R u=rwX,go=rX "$n"; chmod 755 "$n"/llama/llama-* "$n"/sd/sd-*; chown -R 0:0 "$n"; ln -s ../llama/llama-server ../llama/llama-bench ../sd/sd-cli ../sd/sd-server "$n/bin/"
+  ldd "$n/llama/llama-server" "$n/sd/sd-cli" 2>&1 | grep "not found" >> $LOG && { say "FAILED: a library is missing - see $LOG"; return 1; }
+  printf 'llama.cpp=%s\nstable-diffusion.cpp=%s\nvulkan=ON\nnative=any\nready-made=1\n' "$LLAMA_TAG" "$SD_TAG" > "$n/VERSION"
+  rm -rf $OUT.old; [ -d $OUT ] && mv $OUT $OUT.old; mv "$n" $OUT && rm -rf $OUT.old $d; say "DONE: the engines are ready"
+}
+
+case "${1:-}" in
+  get) get ;;
+  build) build ;;
+  status) if [ -f $OUT/VERSION ]; then cat $OUT/VERSION; ls -l $OUT/bin; else echo "not installed (run: bongo-ai-engine get)"; exit 1; fi ;;
+  remove) rm -rf $OUT $SRC; echo "AI engines removed (models in D:\\AI are kept)." ;;
+  *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

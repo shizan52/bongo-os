@@ -1,0 +1,227 @@
+#!/bin/bash
+# Wi-Fi manager (wpa_supplicant + systemd-networkd).  Source of truth = /boot/bongo/config/wifi.conf on the stick:
+#     country=BD
+#     [network]
+#     ssid=MyWiFi
+#     sec=wpa2            (open | wpa2 | wpa3)
+#     psk=<64 hex>        WPA2 key derived on the PC (no clear-text password on the stick)   -or-   pass=<password>  (needed for WPA3)
+#     hidden=0
+# Boot: `bongo-wifi render` (bongo-wifi.service) writes /run/bongo/wpa.conf;  bongo-wpa@<iface>.service runs wpa_supplicant on every Wi-Fi adapter.
+# Users: bongo wifi status | scan | list | connect <name> [password] [--hidden] | forget [name] | apply | menu
+. /usr/libexec/bongo/lib.sh
+WIFI=$B/config/wifi.conf
+OUT=/run/bongo/wpa.conf
+CTRL=/run/wpa_supplicant
+TAB=$'\t'
+COUNTRY=; N_ssid=(); N_sec=(); N_psk=(); N_pass=(); N_hidden=()
+
+ifaces() { local i; for i in /sys/class/net/*; do if [ -d "$i/wireless" ] || [ -d "$i/phy80211" ]; then echo "${i##*/}"; fi; done; return 0; }
+ip_of() { ip -4 -o addr show dev "$1" scope global 2>/dev/null | awk '{print $4}' | head -n1; }
+psk_of() { wpa_passphrase "$1" "$2" 2>/dev/null | sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p'; }
+ssid_decode() { local s=$1; if [[ $s == *'\x'* ]]; then s=$(printf '%b' "$s"); fi; printf '%s' "$s"; }
+
+load() {
+  COUNTRY=; N_ssid=(); N_sec=(); N_psk=(); N_pass=(); N_hidden=()
+  [ -s "$WIFI" ] || return 0
+  local line k=-1 v
+  grep -q '^\[network\]' < <(crlf < "$WIFI") || { k=0; N_ssid[0]=; N_sec[0]=; N_psk[0]=; N_pass[0]=; N_hidden[0]=0; }   # old flat format: ssid=/psk= only
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      country=*) COUNTRY=$(printf '%s' "${line#country=}" | tr a-z A-Z | tr -cd 'A-Z' | cut -c1-2) ;;
+      "[network]") k=$((k+1)); N_ssid[k]=; N_sec[k]=; N_psk[k]=; N_pass[k]=; N_hidden[k]=0 ;;
+      ssid=*)   [ "$k" -ge 0 ] && N_ssid[k]=${line#ssid=} ;;
+      sec=*)    [ "$k" -ge 0 ] && N_sec[k]=${line#sec=} ;;
+      hidden=*) [ "$k" -ge 0 ] && N_hidden[k]=${line#hidden=} ;;
+      pass=*)   [ "$k" -ge 0 ] && N_pass[k]=${line#pass=} ;;
+      psk=*)    [ "$k" -ge 0 ] || continue
+                v=${line#psk=}
+                if [[ $v =~ ^[0-9a-fA-F]{64}$ ]]; then N_psk[k]=${v,,}; else N_pass[k]=$v; fi ;;     # a short "psk" is a plain password (old format)
+    esac
+  done < <(crlf < "$WIFI")
+}
+
+save() {
+  mkdir -p "$B/config"
+  local k
+  {
+    echo "country=$COUNTRY"
+    for k in "${!N_ssid[@]}"; do
+      [ -n "${N_ssid[k]}" ] || continue
+      echo; echo "[network]"; echo "ssid=${N_ssid[k]}"; echo "sec=${N_sec[k]:-wpa2}"
+      [ -n "${N_psk[k]}" ] && echo "psk=${N_psk[k]}"
+      [ -n "${N_pass[k]}" ] && echo "pass=${N_pass[k]}"
+      echo "hidden=${N_hidden[k]:-0}"
+    done
+  } > "$WIFI.new" && mv -f "$WIFI.new" "$WIFI"
+  sync
+}
+
+render() {   # wifi.conf -> /run/bongo/wpa.conf  (always written, even with no network, so that scanning works)
+  mkdir -p /run/bongo; load
+  rfkill unblock all 2>/dev/null
+  local k n=0 ssid hs sec psk pass
+  {
+    echo "ctrl_interface=DIR=$CTRL GROUP=0"; echo "update_config=0"; echo "ap_scan=1"; echo "sae_pwe=2"
+    [ ${#COUNTRY} = 2 ] && echo "country=$COUNTRY"
+    for k in "${!N_ssid[@]}"; do
+      ssid=${N_ssid[k]}; [ -n "$ssid" ] || continue
+      hs=$(printf '%s' "$ssid" | od -An -v -tx1 | tr -d ' \n')
+      if [ ${#hs} -gt 64 ]; then log "wifi: ignoring '$ssid' (name longer than 32 bytes)" >&2; continue; fi
+      sec=${N_sec[k]:-wpa2}; psk=${N_psk[k]}; pass=${N_pass[k]}
+      case "$sec" in
+        open|none) ;;
+        wpa3|sae)  [ -n "$pass" ] || { log "wifi: '$ssid' needs a password (WPA3)" >&2; continue; } ;;
+        *) if [ ${#psk} != 64 ] && [ ${#pass} -ge 8 ] && [ ${#pass} -le 63 ]; then psk=$(psk_of "$ssid" "$pass"); fi
+           [ ${#psk} = 64 ] || { log "wifi: '$ssid' has no usable password (WPA2 needs 8-63 characters)" >&2; continue; } ;;
+      esac
+      n=$((n+1))
+      echo "network={"; echo "  ssid=$hs"
+      [ "${N_hidden[k]}" = 1 ] && echo "  scan_ssid=1"
+      case "$sec" in
+        open|none) echo "  key_mgmt=NONE" ;;
+        wpa3|sae)  echo "  key_mgmt=SAE"; echo "  sae_password=\"$pass\""; echo "  ieee80211w=2" ;;
+        *)         echo "  key_mgmt=WPA-PSK"; echo "  psk=$psk" ;;
+      esac
+      echo "  priority=$((100-n))"; echo "}"
+    done
+  } > "$OUT.new"
+  mv -f "$OUT.new" "$OUT"; chmod 600 "$OUT"
+  log "wifi: $n network(s) configured${COUNTRY:+, country $COUNTRY}"
+}
+
+apply() {
+  render
+  local i; for i in $(ifaces); do svc restart "wpa@$i"; done
+  return 0
+}
+
+status() {
+  local ifs i st state ssid a
+  ifs=$(ifaces)
+  if [ -z "$ifs" ]; then echo "no Wi-Fi adapter found (driver/firmware missing? a USB Wi-Fi stick or a network cable works too)"; return 0; fi
+  for i in $ifs; do
+    st=$(wpa_cli -p "$CTRL" -i "$i" status 2>/dev/null)
+    state=$(sed -n 's/^wpa_state=//p' <<<"$st"); ssid=$(sed -n 's/^ssid=//p' <<<"$st"); a=$(ip_of "$i")
+    echo "$i: ${state:-supplicant not running}${ssid:+  network '$ssid'}${a:+  ip $a}"
+  done
+  return 0
+}
+
+scan_raw() {   # signal<TAB>security<TAB>ssid, strongest first
+  local i; i=$(ifaces | head -n1)
+  [ -n "$i" ] || { echo "no Wi-Fi adapter" >&2; return 1; }
+  rfkill unblock all 2>/dev/null; ip link set "$i" up 2>/dev/null
+  if ! svc status "wpa@$i"; then render; svc start "wpa@$i"; sleep 2; fi
+  wpa_cli -p "$CTRL" -i "$i" scan >/dev/null 2>&1
+  sleep 5
+  wpa_cli -p "$CTRL" -i "$i" scan_results 2>/dev/null | awk -F'\t' 'NR>1 && $5!="" {
+      f=$4; s="open"
+      if (f ~ /SAE/ && f !~ /PSK/) s="wpa3"; else if (f ~ /EAP/) s="enterprise"; else if (f ~ /PSK/) s="wpa2"; else if (f ~ /WEP/) s="wep"
+      if (!($5 in best) || $3+0 > best[$5]+0) { best[$5]=$3; sec[$5]=s }
+    } END { for (k in best) printf "%s\t%s\t%s\n", best[k], sec[k], k }' | sort -t"$TAB" -k1,1nr
+}
+
+list() {
+  load; local k c=0
+  for k in "${!N_ssid[@]}"; do [ -n "${N_ssid[k]}" ] || continue; c=$((c+1)); echo "${N_ssid[k]}  (${N_sec[k]:-wpa2}$([ "${N_hidden[k]}" = 1 ] && echo ', hidden'))"; done
+  [ $c = 0 ] && echo "no saved networks"
+  [ -n "$COUNTRY" ] && echo "country: $COUNTRY"
+  return 0
+}
+
+wait_connected() {   # wait_connected <ssid>
+  local want=$1 i n=0 st a reason
+  i=$(ifaces | head -n1)
+  while [ $n -lt 40 ]; do
+    st=$(wpa_cli -p "$CTRL" -i "$i" status 2>/dev/null)
+    if grep -q '^wpa_state=COMPLETED' <<<"$st"; then
+      a=$(ip_of "$i"); if [ -n "$a" ]; then echo "CONNECTED to '$want'  ip $a"; return 0; fi
+    fi
+    n=$((n+1)); sleep 1
+  done
+  reason=$(svc log "wpa@$i")
+  if grep -qE 'WRONG_KEY|4-Way Handshake failed|pre-shared key may be incorrect' <<<"$reason"; then echo "FAILED: the Wi-Fi password looks wrong for '$want'."
+  elif grep -q 'NETWORK-NOT-FOUND' <<<"$reason"; then echo "FAILED: '$want' was not found (too far away? a hidden network needs --hidden)."
+  elif grep -q '^wpa_state=COMPLETED' <<<"$st"; then echo "FAILED: joined '$want' but the router gave no IP address (DHCP)."
+  else echo "FAILED: could not join '$want' within 40 s (state: $(sed -n 's/^wpa_state=//p' <<<"$st"))."; fi
+  return 1
+}
+
+connect() {   # connect <ssid> [password] [--hidden] [--sec wpa2|wpa3|open] [--country XX]
+  local ssid= pass= sec= hidden=0 country= have_ssid=0 have_pass=0 seen k psk=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --hidden) hidden=1 ;;
+      --sec) sec=$2; shift ;;
+      --country) country=$2; shift ;;
+      *) if [ $have_ssid = 0 ]; then ssid=$1; have_ssid=1; elif [ $have_pass = 0 ]; then pass=$1; have_pass=1; fi ;;
+    esac
+    shift
+  done
+  [ -n "$ssid" ] || { echo "usage: bongo wifi connect <name> [password] [--hidden] [--sec wpa2|wpa3|open] [--country XX]"; return 2; }
+  if [ -z "$sec" ]; then
+    if [ -z "$pass" ]; then sec=open
+    else sec=wpa2; seen=$(scan_raw 2>/dev/null | awk -F'\t' -v s="$ssid" '$3==s{print $2; exit}'); [ "$seen" = wpa3 ] && sec=wpa3; fi
+  fi
+  case "$sec" in
+    open|none) sec=open; pass= ;;
+    wpa3|sae) sec=wpa3; [ -n "$pass" ] || { echo "WPA3 needs a password."; return 2; } ;;
+    *) sec=wpa2
+       if [[ $pass =~ ^[0-9a-fA-F]{64}$ ]]; then psk=${pass,,}; pass=
+       elif [ ${#pass} -ge 8 ] && [ ${#pass} -le 63 ]; then psk=$(psk_of "$ssid" "$pass"); pass=
+       else echo "A WPA2 password must have 8 to 63 characters."; return 2; fi
+       [ ${#psk} = 64 ] || { echo "could not derive the Wi-Fi key"; return 2; } ;;
+  esac
+  load
+  [ -n "$country" ] && COUNTRY=$(printf '%s' "$country" | tr a-z A-Z | cut -c1-2)
+  local -a ns=("$ssid") nc=("$sec") np=("$psk") nw=("$pass") nh=("$hidden")     # the newest network goes first (highest priority)
+  for k in "${!N_ssid[@]}"; do
+    [ -n "${N_ssid[k]}" ] && [ "${N_ssid[k]}" != "$ssid" ] || continue
+    ns+=("${N_ssid[k]}"); nc+=("${N_sec[k]}"); np+=("${N_psk[k]}"); nw+=("${N_pass[k]}"); nh+=("${N_hidden[k]}")
+  done
+  N_ssid=("${ns[@]}"); N_sec=("${nc[@]}"); N_psk=("${np[@]}"); N_pass=("${nw[@]}"); N_hidden=("${nh[@]}")
+  save; apply
+  wait_connected "$ssid"
+}
+
+forget() {
+  load; local k
+  local -a ns=() nc=() np=() nw=() nh=()
+  if [ -n "$1" ]; then
+    for k in "${!N_ssid[@]}"; do
+      [ -n "${N_ssid[k]}" ] && [ "${N_ssid[k]}" != "$1" ] || continue
+      ns+=("${N_ssid[k]}"); nc+=("${N_sec[k]}"); np+=("${N_psk[k]}"); nw+=("${N_pass[k]}"); nh+=("${N_hidden[k]}")
+    done
+  fi
+  N_ssid=("${ns[@]}"); N_sec=("${nc[@]}"); N_psk=("${np[@]}"); N_pass=("${nw[@]}"); N_hidden=("${nh[@]}")
+  save; apply; echo "forgot ${1:-all saved networks}"
+}
+
+menu() {
+  status; echo
+  if [ -z "$(ifaces)" ]; then return 0; fi
+  echo "Scanning for networks (about 6 seconds) ..."
+  local rows r i=0 n sg sc ss pw
+  mapfile -t rows < <(scan_raw)
+  if [ ${#rows[@]} = 0 ]; then echo "No networks found.  (A hidden network:  bongo wifi connect <name> <password> --hidden)"; return 0; fi
+  for r in "${rows[@]}"; do i=$((i+1)); IFS=$'\t' read -r sg sc ss <<<"$r"; printf '  %2d) %-32s %5s dBm  %s\n' "$i" "$(ssid_decode "$ss")" "$sg" "$sc"; done
+  printf '\n  Number (Enter = cancel): '; read -r n
+  [[ $n =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le ${#rows[@]} ] || return 0
+  IFS=$'\t' read -r sg sc ss <<<"${rows[n-1]}"; ss=$(ssid_decode "$ss")
+  case "$sc" in enterprise|wep) echo "$sc networks are not supported."; return 0 ;; esac
+  pw=; if [ "$sc" != open ]; then printf "  Password for '%s': " "$ss"; read -rs pw; echo; fi
+  connect "$ss" "$pw" --sec "$sc"
+}
+
+case "$1" in
+  render) render ;;
+  apply) apply ;;
+  status|"") status ;;
+  scan) scan_raw | while IFS=$'\t' read -r sg sc ss; do printf '%5s dBm  %-10s %s\n' "$sg" "$sc" "$(ssid_decode "$ss")"; done ;;
+  scanraw) scan_raw ;;
+  list) list ;;
+  connect) shift; connect "$@" ;;
+  forget) shift; forget "$1" ;;
+  menu) menu ;;
+  *) echo "usage: bongo wifi status|scan|list|connect <name> [password] [--hidden] [--sec wpa2|wpa3|open]|forget [name]|apply|menu" ;;
+esac

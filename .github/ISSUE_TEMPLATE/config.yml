@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A question about using Bongo OS
+    url: https://bongo.shizanvps.me/community
+    about: The community answers questions and shows what people build.
+  - name: Something about security
+    url: https://bongo.shizanvps.me/contact
+    about: Please do not write about a security hole in public. Send it here first.

@@ -1,0 +1,61 @@
+#!/bin/bash
+# bongo-mother - the "mother computer": a Windows PC with Bongo Link whose files this laptop can open (Files > Network).
+#
+# How the PC gets here (nothing to set up on Windows, no admin rights, no firewall rule, no Windows file sharing):
+#   Bongo Link runs a small read-only file server on the PC (127.0.0.1 only, a fresh token every run) and keeps its usual SSH
+#   connection to this laptop open with a reverse forward:  ssh -R 127.0.0.1:2481x:127.0.0.1:<pc-port> root@laptop "bongo-mother hello ..."
+#   While that connection lives, /run/bongo/mother/<port> names the PC; Files (and `bongo pc`) talk HTTP to 127.0.0.1:<port>.
+#
+#   bongo-mother hello <port> <token> <pc-name> <user> <link-version>      (run by Bongo Link over SSH; stays until the PC goes away)
+#   bongo pc                       the computers connected now
+#   bongo pc ls [path]             a folder on the computer (C:/Users/...); no path = its folders and drives
+#   bongo pc get <path> [dir]      download a file or a whole folder (default: /data/Downloads)
+. /usr/libexec/bongo/lib.sh
+D=/run/bongo/mother
+
+reg() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n1; }
+enc() { local s=$1 o= c i; LC_ALL=C; for ((i = 0; i < ${#s}; i++)); do c=${s:i:1}; case "$c" in [A-Za-z0-9/:._~-]) o+=$c ;; *) o+=$(printf '%%%02X' "'$c") ;; esac; done; printf '%s' "$o"; }
+# req <regfile> <what> <path> [curl args...]
+req() { local f=$1 w=$2 p=$3; shift 3; curl -sS --fail-with-body -H "X-Bongo-Token: $(reg "$f" token)" "$@" "http://127.0.0.1:$(reg "$f" port)/$w?p=$(enc "$p")&h=0"; }
+live() { for f in "$D"/*; do [ -f "$f" ] || continue; curl -s -m 3 -o /dev/null -w '%{http_code}' -H "X-Bongo-Token: $(reg "$f" token)" "http://127.0.0.1:$(reg "$f" port)/info" 2>/dev/null | grep -q 200 && echo "$f"; done; }
+pick() { local f; f=$(live | head -n1); [ -n "$f" ] || { echo "No computer is connected. On the Windows PC open Bongo Link (it starts with Windows) - or in Files > Network press 'Connect a computer'." >&2; exit 1; }; echo "$f"; }
+
+case "$1" in
+  hello)
+    port=$2 tok=$3 name=$4 user=$5 lv=$6
+    [[ "$port" =~ ^[0-9]+$ && "$tok" =~ ^[A-Za-z0-9]+$ ]] || { echo "bad hello" >&2; exit 2; }
+    name=${name//[^A-Za-z0-9._ -]/}; [ -n "$name" ] || name=PC
+    mkdir -p "$D"; f=$D/$port
+    printf 'port=%s\ntoken=%s\nname=%s\nuser=%s\nlink=%s\nsince=%s\n' "$port" "$tok" "$name" "${user//[$'\n\t']/}" "$lv" "$(date +%s)" > "$f.tmp" && mv -f "$f.tmp" "$f"
+    trap '[ "$(reg "$f" token)" = "$tok" ] && rm -f "$f"' EXIT
+    trap 'exit 0' HUP TERM INT
+    log "mother: $name connected (port $port)"
+    echo "BONGO-MOTHER-OK $(cat /etc/hostname 2>/dev/null || uname -n)"
+    trap - EXIT HUP TERM INT
+    exec /usr/libexec/bongo/bongo-init hold "$f" "$tok" "mother: $name went away (port $port)"   # ~100 kB while the PC stays connected
+    ;;
+  list|"")
+    n=0; for f in $(live); do n=$((n + 1)); printf '%-24s user %-16s port %s  (Bongo Link %s)\n' "$(reg "$f" name)" "$(reg "$f" user)" "$(reg "$f" port)" "$(reg "$f" link)"; done
+    [ $n -gt 0 ] || echo "No computer is connected. On the Windows PC open Bongo Link (it starts with Windows) - or in Files > Network press 'Connect a computer'."
+    ;;
+  ls)
+    f=$(pick) || exit 1
+    if [ -z "$2" ]; then req "$f" info "" | awk -F'\t' '$1=="F"{printf "  folder  %-12s %s\n",$2,$3} $1=="D"{printf "  drive   %s:  %-20s %s\n",$2,$3,$4}'
+    else req "$f" list "$2" | awk -F'\t' 'NR>1{ if ($1=="D") printf "%-12s %s/\n","<folder>",$5; else printf "%12s %s\n",$3,$5 }'; fi
+    ;;
+  get)
+    [ -n "$2" ] || { echo "bongo pc get <path on the computer> [folder here]" >&2; exit 2; }
+    f=$(pick) || exit 1; src=${2//\\//}; dst=${3:-/data/Downloads}; mkdir -p "$dst"; nm=${src%/}; nm=${nm##*/}
+    if req "$f" list "$src" -o /dev/null 2>/dev/null; then                 # a folder: every file in it
+      req "$f" walk "$src" | while IFS=$'\t' read -r k a b c; do
+        case "$k" in
+          D) mkdir -p "$dst/$nm/$a" ;;
+          F) mkdir -p "$dst/$nm/$(dirname "$c")"; echo "$nm/$c"; req "$f" file "$src/$c" -o "$dst/$nm/$c" || echo "  FAILED: $c" >&2 ;;
+        esac
+      done
+    else
+      req "$f" file "$src" -o "$dst/$nm" && echo "saved $dst/$nm"
+    fi
+    ;;
+  *) echo "bongo pc | pc ls [C:/path] | pc get <C:/path> [folder]" ;;
+esac

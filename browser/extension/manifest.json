@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Freedom",
+  "description": "The start page, the Bongo menu and the overlay network (Tor) of the Freedom browser.",
+  "version": "1.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjyQBZLfzCdXreGdxFfjJwYTNrPY1oRjz/2aFjsHmxzW3OhaoRlDBMqnzouklssB2rdfGejDav5anuPX40wPOnBp8JoEKI1cYI4u8p2mQjmv8c3qBRnjkXU8OJZaqh7EWiL/IVfn8BUPvVp8YC27DKPQVL4kzj/m4PCbJw5t2gLw9KdSz6h/bPwJhWVY06HyCgUhMGqhtgpx/k7HG8HG8b+fYQTNa3DZTXfHkfi6F7o8xUyZ49X7ehFlEWcI//xakFqbXK1zz9gCLZFPeeBJDOmdVkygMTDQw366+Uq7qimyx2ObBvCPEAKaoIDsCZr64oN08ow5MSH/tEz76nlE3+wIDAQAB",
+  "minimum_chrome_version": "130",
+  "icons": { "16": "img/freedom-16.png", "32": "img/freedom-32.png", "48": "img/freedom-48.png", "128": "img/freedom-128.png" },
+  "action": {
+    "default_title": "Bongo: desktop, AI, Tor window",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "img/bongo-16.png", "32": "img/bongo-32.png", "48": "img/bongo-48.png" }
+  },
+  "chrome_url_overrides": { "newtab": "start.html" },
+  "background": { "service_worker": "sw.js" },
+  "omnibox": { "keyword": "tor" },
+  "permissions": ["tabs", "storage", "bookmarks", "history", "sessions", "search", "favicon", "contextMenus", "nativeMessaging", "declarativeNetRequestWithHostAccess"],
+  "host_permissions": ["*://*.onion/*", "https://www.google.com/*", "https://suggestqueries.google.com/*"],
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["video.js"], "run_at": "document_start", "all_frames": true, "match_origin_as_fallback": true, "world": "MAIN" },
+    { "matches": ["https://*/*", "http://127.0.0.1/*"], "js": ["relay.js"], "run_at": "document_start" },
+    {
+      "matches": ["https://www.google.com/search*", "https://www.google.com.bd/search*", "https://www.google.co.in/search*", "https://www.google.co.uk/search*", "https://www.bing.com/search*", "https://duckduckgo.com/*", "https://search.brave.com/search*", "https://search.yahoo.com/search*", "https://www.ecosia.org/search*", "https://yandex.com/search/*", "https://www.startpage.com/*"],
+      "js": ["panel.js"], "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [{ "resources": ["tor.html"], "matches": ["<all_urls>"] }]
+}

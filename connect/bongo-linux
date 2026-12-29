@@ -1,0 +1,33 @@
+#!/bin/bash
+# bongo-linux - Linux programs on Bongo OS. With a double click in Files a downloaded program file opens in the App Installer;
+# this does the same in the Terminal, and it also gets programs from Arch Linux's archive (about 15,000, signed):
+#   bongo linux get NAME ...        install by name, e.g.  bongo linux get gimp vlc
+#   bongo linux find WORD           search the archive
+#   bongo linux FILE                install a downloaded .deb, .rpm, AppImage, .tar.xz / .zip with a program inside, or .pkg.tar.zst
+#   bongo linux run FILE.AppImage   start an AppImage once, without installing it
+#   bongo linux list                what is installed
+#   bongo linux remove NAME ...     uninstall (the name as in the list)
+# Installed programs are in Start. They run as the normal user "bongo", never as root.
+set -uo pipefail
+A=/usr/libexec/bongo/bongo-apps
+say() { printf '%s\n' "$*"; }
+use() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
+case "${1:-}" in
+  ""|-h|--help|help) use ;;
+  get|install) shift; [ $# -gt 0 ] || { say "Which program?  bongo linux get NAME"; exit 2; }
+     r=0; for p; do "$A" install "linux:$p" || r=1; done; exit $r ;;
+  find|search) shift; pacman -Ss "$@" | head -n 80 ;;
+  run) shift; [ -f "${1:-}" ] || { say "That file is not there: ${1:-}"; exit 2; }
+     f=$(readlink -f "$1"); shift; exec "$A" run-file "$f" "$@" ;;
+  list) "$A" list ;;
+  remove|uninstall) shift; [ $# -gt 0 ] || { say "Which program?  bongo linux remove NAME"; exit 2; }
+     r=0
+     for p; do
+       id=$("$A" list | awk -F'\t' -v n="$p" 'tolower($2) == tolower(n) || tolower($4) == tolower(n) || $5 == "linux:" n { print $2; exit }')
+       if [ -n "$id" ]; then "$A" remove "$id" || r=1
+       elif pacman -Qq "$p" > /dev/null 2>&1; then pacman -Rns "$p" || r=1
+       else say "$p is not installed (bongo linux list)"; r=1; fi
+     done; exit $r ;;
+  *) [ -f "$1" ] || { say "bongo linux: no such command or file: $1"; use; exit 2; }
+     exec "$A" install-file "$(readlink -f "$1")" ;;
+esac

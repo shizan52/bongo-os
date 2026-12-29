@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tor window</title>
+<link rel="icon" href="img/tor-32.png">
+<link rel="stylesheet" href="common.css">
+<style>
+  :root { color-scheme: dark; --bg: #1b1230; --card: #2a1d47; --line: #45346b; --text: #f3effb; --text2: #b9aed3; --accent: #b79bff; --on: #1b1230; --hover: #37285b; --bad: #ff9d92; }
+  body { min-height: 100vh; display: grid; place-items: center; background: radial-gradient(80% 60% at 50% 0, #3a2768, var(--bg)); }
+  main { width: 480px; padding: 34px 38px; text-align: center; }
+  img { width: 72px; height: 72px; }
+  h1 { font-size: 24px; margin: 14px 0 6px; }
+  p { margin: 0 0 20px; color: var(--text2); overflow-wrap: anywhere; }
+  #bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  #bar i { display: block; height: 100%; width: 3%; border-radius: 3px; background: var(--accent); transition: width .4s; }
+  #say { margin: 14px 0 0; min-height: 1.4em; }
+  #again { margin-top: 16px; padding: 9px 22px; border-radius: 8px; background: var(--accent); color: var(--on); }
+</style>
+</head>
+<body>
+<main class="card">
+  <img src="img/tor-128.png" alt="">
+  <h1>Opening the Tor window</h1>
+  <p id="what">Its pages travel through the Tor network: sites do not see where you are, .onion addresses open, and nothing is kept when you close it.</p>
+  <div id="bar"><i></i></div>
+  <p id="say" role="status">Starting Tor...</p>
+  <button id="again" hidden>Try again</button>
+</main>
+<script src="tor.js"></script>
+</body>
+</html>

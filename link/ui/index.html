@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bongo Link</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="lib/xterm.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body data-view="home">
+<header id="bar">
+  <button id="back" class="flat" aria-label="Back to the overview"><i data-i="arrow-left"></i></button>
+  <button id="who" class="flat" aria-haspopup="menu"><span id="whoName">Bongo Link</span><i class="tiny" data-i="caret-down"></i></button>
+  <span id="live" role="status"></span>
+  <nav id="tabs" aria-label="Views">
+    <button data-go="home">Overview</button><button data-go="screen">Screen</button><button data-go="files">Files</button><button data-go="term">Terminal</button>
+  </nav>
+  <button id="gear" class="flat" aria-label="Settings"><i data-i="gear"></i></button>
+</header>
+
+<main id="home" class="view">
+  <section id="stage">
+    <button id="lap" aria-label="Open the laptop's screen">
+      <span id="lid"><canvas id="map"></canvas><canvas id="mini"></canvas><span id="over"></span></span><span id="base"></span>
+    </button>
+    <p id="facts"></p>
+  </section>
+  <section id="side"></section>
+  <form id="say" autocomplete="off"><i data-i="sparkle"></i><input id="sayIn" aria-label="Tell the laptop what to do" placeholder="Tell the laptop what to do: volume 40, open Files, lock the screen" maxlength="300"><output id="sayOut"></output></form>
+</main>
+
+<main id="screen" class="view">
+  <canvas id="pic" tabindex="0" aria-label="The laptop's screen"></canvas>
+  <div id="note"></div>
+  <div id="tools">
+    <button data-t="back" title="Back"><i data-i="arrow-left"></i></button>
+    <button data-t="full" title="Full screen (F11)"><i data-i="corners-out"></i><span>Full screen</span></button>
+    <button data-t="keys" title="Keys that this computer keeps for itself"><i data-i="keyboard"></i><span>Keys</span></button>
+    <button data-t="look" title="Picture"><i data-i="sliders-horizontal"></i><span>Picture</span></button>
+    <button data-t="view" title="Only look, do not touch"><i data-i="cursor-click"></i><span>Control</span></button>
+    <span id="lag"></span>
+  </div>
+</main>
+
+<main id="files" class="view">
+  <aside id="places"></aside>
+  <section id="list">
+    <div id="path"><nav id="crumbs" aria-label="Folder"></nav><button id="mk" class="line">New folder</button><button id="up" class="line">Send files here</button><input id="pick" type="file" multiple hidden></div>
+    <div id="heads"><button data-s="0">Name</button><button data-s="2">Size</button><button data-s="3">Changed</button></div>
+    <div id="rows" role="listbox" aria-multiselectable="true" tabindex="0"></div>
+    <div id="act"></div>
+  </section>
+  <div id="drop">Let go to send it to <b></b></div>
+</main>
+
+<main id="term" class="view"><div id="tty"></div></main>
+<main id="set" class="view"><div id="setIn"></div></main>
+
+<aside id="moves" aria-live="polite"></aside>
+<div id="menu" role="menu"></div>
+<div id="ask"><form></form></div>
+<div id="toast" role="status"></div>
+<script src="map.js"></script>
+<script src="lib/xterm.js"></script>
+<script src="lib/addon-fit.js"></script>
+<script src="lib/icons.js"></script>
+<script src="app.js"></script>
+<script src="scene.js"></script>
+<script src="screen.js"></script>
+<script src="files.js"></script>
+<script src="term.js"></script>
+<script src="settings.js"></script>
+</body>
+</html>

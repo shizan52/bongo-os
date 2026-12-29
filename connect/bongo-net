@@ -1,0 +1,20 @@
+#!/bin/bash
+# Networking: bongo-init's netd (DHCP, DNS, clock) - or systemd-networkd in the fallback start-up - + bongo-wifi (wpa_supplicant).
+. /usr/libexec/bongo/lib.sh
+
+status() {
+  for i in /sys/class/net/*; do
+    n=${i##*/}; [ "$n" = lo ] && continue
+    k=eth; { [ -d "$i/wireless" ] || [ -d "$i/phy80211" ]; } && k=wifi
+    a=$(ip -4 -o addr show dev "$n" scope global 2>/dev/null | awk '{print $4}' | head -n1)
+    echo "$n ($k): ${a:-no address}   link $(cat "$i/operstate" 2>/dev/null)"
+  done
+  /usr/libexec/bongo/bongo-wifi status | head -n 4
+}
+
+case "$1" in
+  restart) svc restart netd; /usr/libexec/bongo/bongo-wifi apply; sleep 3; status ;;
+  status|"") status ;;
+  *) echo "usage: bongo net status|restart" ;;
+esac
+exit 0

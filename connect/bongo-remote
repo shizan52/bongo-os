@@ -1,0 +1,329 @@
+#!/usr/bin/python3 -I
+# bongo-remote - the laptop's hands for Bongo Link (over SSH, runs only while Bongo Link's window is open).
+#   bongo-remote serve            a line of JSON in {"id":1,"m":"ls","path":"D:/"}  ->  a line out {"id":1,"r":...} or {"id":1,"e":"why not"};  events {"ev":"clip"|"state",...}
+#   bongo-remote get PATH [FROM]  the bytes of a file (a folder: a tar stream)
+#   bongo-remote put PATH SIZE    a file from stdin; it appears under its name only when it is complete
+#   bongo-remote computers        who may connect          bongo-remote forget NUMBER     take the permission back
+# Paths are the ones the user sees: D:/Documents/x, C:/etc, U:/STICK/x (USB sticks); "/..." is taken as it is.
+import base64, json, os, re, shutil, socket, stat, subprocess, sys, threading, time
+
+DESK = os.environ.get('BONGO_DESK', '/run/bongo/desk.sock'); RUN = '/run/bongo/link'; TRASH = '/root/.trash'
+KEYS = ('/boot/bongo/config/authorized_keys', '/root/.ssh/authorized_keys')
+ROOTS = {'D': '/data', 'C': '/', 'U': '/mnt/usb', 'E': '/mnt/data'}
+
+
+def real(p):
+    p = str(p or 'D:/').replace('\\', '/')
+    m = re.match(r'([A-Za-z]):/?(.*)$', p, re.S)
+    if m and m[1].upper() in ROOTS:
+        p = os.path.join(ROOTS[m[1].upper()], m[2])
+    if '\0' in p or not p.startswith('/'):
+        raise ValueError('That is not a path on this laptop.')
+    return os.path.normpath(p)
+
+
+def shown(p):
+    for d in 'DEU':
+        r = ROOTS[d]
+        if p == r or p.startswith(r + '/'):
+            return d + ':/' + p[len(r) + 1:]
+    return 'C:' + p
+
+
+def desk(*orders, t=8):          # orders to the desktop -> its lines
+    s = socket.socket(socket.AF_UNIX); s.settimeout(t); s.connect(DESK); out = []
+    f = s.makefile('rb')
+    for o in orders:
+        s.sendall(o.encode() + b'\n')
+        while True:
+            ln = f.readline().decode('utf-8', 'replace').rstrip('\n')
+            if ln == 'ok' or not ln and not f.peek(1):
+                break
+            if ln.startswith('err'):
+                raise ValueError(ln[4:] or 'The laptop refused it.')
+            out.append(ln)
+    s.close(); return out
+
+
+def rd(p, d=''):
+    try:
+        with open(p) as f:
+            return f.read().strip()
+    except OSError:
+        return d
+
+
+cpu0 = None
+
+
+def cpu():
+    global cpu0
+    v = [int(x) for x in rd('/proc/stat').split('\n')[0].split()[1:9]]; now = (sum(v), v[3] + v[4]); old, cpu0 = cpu0, now
+    return round(100 * (1 - (now[1] - old[1]) / max(1, now[0] - old[0]))) if old else None
+
+
+def state():
+    r = {'name': socket.gethostname(), 'version': rd('/etc/bongo/version'), 'kernel': os.uname().release, 'up': int(float(rd('/proc/uptime', '0').split()[0])), 'cpu': cpu(), 'cores': os.cpu_count(), 'time': int(time.time())}
+    r['mcp'] = os.path.exists('/usr/libexec/bongo/bongo-mcp')
+    m = dict(re.findall(r'(\w+):\s+(\d+)', rd('/proc/meminfo'))); r['mem'] = [(int(m['MemTotal']) - int(m['MemAvailable'])) * 1024, int(m['MemTotal']) * 1024]
+    v = os.statvfs('/data'); r['disk'] = [(v.f_blocks - v.f_bavail) * v.f_frsize, v.f_blocks * v.f_frsize]
+    for b in sorted(os.listdir('/sys/class/power_supply')) if os.path.isdir('/sys/class/power_supply') else []:
+        q = '/sys/class/power_supply/' + b
+        if rd(q + '/type') == 'Battery':
+            r['battery'] = [int(rd(q + '/capacity', '0') or 0), rd(q + '/status')]; break
+    t = [int(rd('/sys/class/thermal/%s/temp' % z, '0') or 0) for z in os.listdir('/sys/class/thermal') if z.startswith('thermal_zone') and 'pkg' in rd('/sys/class/thermal/%s/type' % z)] if os.path.isdir('/sys/class/thermal') else []
+    if t:
+        r['temp'] = round(max(t) / 1000)
+    for ln in rd('/proc/net/wireless').split('\n')[2:]:
+        w = ln.split()
+        if len(w) > 3:
+            r['wifi'] = [w[0].rstrip(':'), int(float(w[3]))]
+    try:
+        k = dict(x.split('=', 1) for x in desk('get vol mute bright dark locked front uname', t=2) if '=' in x)
+        r.update(vol=int(k.get('vol') or 0), mute=k.get('mute') == '1', bright=int(k.get('bright') or 0), dark=k.get('dark') == '1', locked=k.get('locked') == '1', front=k.get('front', ''), user=k.get('uname', ''))
+    except (OSError, ValueError):
+        pass
+    return r
+
+
+def places():
+    r = [{'n': n, 'p': 'D:/' + n, 'k': n.lower()} for n in ('Desktop', 'Documents', 'Downloads', 'Pictures', 'Music', 'Videos') if os.path.isdir('/data/' + n)]
+    r.append({'n': 'Data', 'p': 'D:/', 'k': 'drive', 'l': 'D:'})
+    if os.path.ismount('/mnt/data'):
+        r.append({'n': 'External disk', 'p': 'E:/', 'k': 'drive', 'l': 'E:'})
+    for n in sorted(os.listdir('/mnt/usb')) if os.path.isdir('/mnt/usb') else []:
+        if os.path.ismount('/mnt/usb/' + n):
+            r.append({'n': n, 'p': 'U:/' + n, 'k': 'usb'})
+    r.append({'n': 'System', 'p': 'C:/', 'k': 'system', 'l': 'C:'})
+    return r
+
+
+def ls(path, hidden=False):
+    p = real(path); out = []
+    with os.scandir(p) as it:
+        for e in it:
+            if e.name.startswith('.') and not hidden:
+                continue
+            try:
+                d = e.is_dir(); s = e.stat(follow_symlinks=True)
+            except OSError:
+                continue
+            if not d and not stat.S_ISREG(s.st_mode):
+                continue
+            out.append([e.name, 1 if d else 0, 0 if d else s.st_size, int(s.st_mtime)])
+            if len(out) >= 20000:
+                break
+    out.sort(key=lambda x: (-x[1], x[0].lower()))
+    return {'path': shown(p), 'items': out, 'free': shutil.disk_usage(p).free}
+
+
+def name_ok(n):
+    n = str(n).strip()
+    if not n or n in ('.', '..') or '/' in n or '\0' in n or len(n.encode()) > 240:
+        raise ValueError('This name cannot be used.')
+    return n
+
+
+def free_name(p):                # "x.txt" is there already -> "x (2).txt"
+    if not os.path.lexists(p):
+        return p
+    b, e = os.path.splitext(p)
+    i = 2
+    while os.path.lexists('%s (%d)%s' % (b, i, e)):
+        i += 1
+    return '%s (%d)%s' % (b, i, e)
+
+
+FIX = {'/', '/data', '/mnt/usb', '/mnt/data', '/boot', '/usr', '/etc', '/var', '/home', '/root'} | {'/data/' + n for n in ('Desktop', 'Documents', 'Downloads', 'Pictures', 'Music', 'Videos', 'AI')}
+
+
+def trash(paths):
+    os.makedirs(TRASH, 0o700, exist_ok=True); n = 0
+    all_ = [real(x) for x in paths]
+    for p in all_:
+        if p in FIX or os.path.ismount(p):
+            raise ValueError('"%s" belongs to the system and stays.' % shown(p))
+    for p in all_:
+        t = os.path.join(TRASH, os.path.basename(p)); t = t if not os.path.lexists(t) else '%s.%d' % (t, time.time()); shutil.move(p, t); n += 1
+    return n
+
+
+def computers():
+    out, seen = [], set()
+    for f in KEYS:
+        for ln in rd(f).replace('\r', '').split('\n'):
+            w = ln.split(None, 2)
+            if len(w) >= 2 and w[0].startswith(('ssh-', 'ecdsa-', 'sk-')) and w[1] not in seen:
+                seen.add(w[1]); c = w[2] if len(w) > 2 else ''; m = re.fullmatch(r'bongo-link:(.*):(\d{4}-\d\d-\d\d)', c)
+                out.append({'name': m[1].replace('-', ' ') if m and not re.fullmatch(r'[\w.]+(-[\w.]+)*', m[1]) else m[1] if m else 'The first computer' if c in ('', 'bongo-link') else c, 'since': m[2] if m else '', 'key': w[1]})
+    return out
+
+
+def forget(key):
+    for f in KEYS:
+        t = rd(f).replace('\r', '')
+        if key in t:
+            with open(f + '.new', 'w') as o:
+                o.write(''.join(l + '\n' for l in t.split('\n') if l.strip() and key not in l.split())); o.flush(); os.fsync(o.fileno())
+            os.chmod(f + '.new', 0o600); os.replace(f + '.new', f)
+    return True
+
+
+def clip_get():
+    desk('clipout %s/clip.out' % RUN); return rd2(RUN + '/clip.out')
+
+
+def rd2(p):
+    try:
+        with open(p, encoding='utf-8', errors='replace') as f:
+            return f.read(1 << 20)
+    except OSError:
+        return ''
+
+
+def clip_set(t):
+    p = RUN + '/clip.in'
+    with open(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf-8') as f:
+        f.write(str(t)[:1 << 20])
+    desk('clipfile ' + p); return True
+
+
+OK_ORDERS = ('get', 'set', 'open', 'close', 'file', 'web', 'lock', 'screen', 'desktop', 'page', 'power', 'type', 'key', 'windows', 'apps', 'ask', 'min', 'max', 'normal', 'left', 'right', 'guide', 'say')
+
+
+def order(q):
+    if q.split(None, 1)[0] not in OK_ORDERS or '\n' in q:
+        raise ValueError('Not an order for the desktop.')
+    if q.startswith('file '):
+        q = 'file ' + real(q[5:])
+    return desk(q)
+
+
+def do_words(q):                 # what one could type into Start: "volume 40", "open notepad"
+    r = subprocess.run(['/usr/libexec/bongo/bongo-do', str(q)[:400]], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    return {'text': (r.stdout or r.stderr).strip(), 'ok': r.returncode == 0}
+
+
+def updates():
+    r = subprocess.run(['bongo', 'update', 'status'], capture_output=True, text=True, timeout=20); return [l for l in r.stdout.split('\n') if l.strip()]
+
+
+def call(d):
+    m = d.get('m')
+    if m == 'state': return state()
+    if m == 'places': return places()
+    if m == 'ls': return ls(d.get('path'), bool(d.get('hidden')))
+    if m == 'mkdir':
+        p = free_name(os.path.join(real(d['path']), name_ok(d.get('name') or 'New folder'))); os.mkdir(p); return os.path.basename(p)
+    if m == 'rename':
+        a = real(d['path']); b = os.path.join(os.path.dirname(a), name_ok(d['name']))
+        if a in FIX: raise ValueError('This folder belongs to the system and keeps its name.')
+        if os.path.lexists(b): raise ValueError('There is something with this name already.')
+        os.rename(a, b); return shown(b)
+    if m == 'trash': return trash(d['paths'])
+    if m == 'exists': return [n for n in d['names'] if os.path.lexists(os.path.join(real(d['path']), name_ok(n)))]
+    if m == 'clip': return clip_get()
+    if m == 'setclip': return clip_set(d.get('text', ''))
+    if m == 'order': return order(str(d['q']))
+    if m == 'do': return do_words(d['q'])
+    if m == 'computers': return [{k: v for k, v in c.items()} for c in computers()]
+    if m == 'forget': return forget(str(d['key']))
+    if m == 'updates': return updates()
+    raise ValueError('I do not know "%s".' % m)
+
+
+OUT = threading.Lock()
+
+
+def send(o):
+    b = json.dumps(o, ensure_ascii=False).encode('utf-8', 'replace') + b'\n'
+    with OUT:
+        sys.stdout.buffer.write(b); sys.stdout.buffer.flush()
+
+
+def answer(d):
+    try:
+        send({'id': d.get('id'), 'r': call(d)})
+    except KeyError as e:
+        send({'id': d.get('id'), 'e': 'Something is missing: %s' % e})
+    except PermissionError:
+        send({'id': d.get('id'), 'e': 'This is not allowed there.'})
+    except FileNotFoundError:
+        send({'id': d.get('id'), 'e': 'It is not there any more.'})
+    except NotADirectoryError:
+        send({'id': d.get('id'), 'e': 'That is not a folder.'})
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        send({'id': d.get('id'), 'e': (e.strerror if isinstance(e, OSError) and e.strerror else str(e))[:300]})
+
+
+def watch_clip():                # what is copied on the laptop
+    while True:
+        try:
+            s = socket.socket(socket.AF_UNIX); s.connect(DESK); s.sendall(b'watch %s/clip.out\n' % RUN.encode())
+            for ln in s.makefile('rb'):
+                if ln.startswith(b'clip'):
+                    send({'ev': 'clip', 'text': rd2(RUN + '/clip.out')})
+        except OSError:
+            pass
+        time.sleep(2)
+
+
+def serve():
+    os.makedirs(RUN, 0o700, exist_ok=True); cpu(); threading.Thread(target=watch_clip, daemon=True).start()
+    send({'ev': 'ready', 'v': 1})
+    for ln in sys.stdin.buffer:
+        try:
+            d = json.loads(ln)
+        except ValueError:
+            continue
+        if d.get('m') in ('do', 'updates', 'trash', 'ls'):      # may take a moment: the others need not wait
+            threading.Thread(target=answer, args=(d,), daemon=True).start()
+        else:
+            answer(d)
+    os._exit(0)
+
+
+def get(path, start=0):
+    p = real(path)
+    if os.path.isdir(p):
+        os.execvp('tar', ['tar', '-C', os.path.dirname(p) or '/', '-cf', '-', '--', os.path.basename(p) or '.'])
+    with open(p, 'rb') as f:
+        f.seek(start); shutil.copyfileobj(f, sys.stdout.buffer, 1 << 18)
+    sys.stdout.buffer.flush()
+
+
+def put(path, size):
+    p = real(path); name_ok(os.path.basename(p)); os.makedirs(os.path.dirname(p), exist_ok=True)
+    if shutil.disk_usage(os.path.dirname(p)).free < size + (64 << 20):
+        sys.exit('There is not enough space on the laptop.')
+    t = os.path.join(os.path.dirname(p), '.%s.part%d' % (os.path.basename(p)[:200], os.getpid())); n = 0
+    try:
+        with open(t, 'wb') as f:
+            while n < size and (b := sys.stdin.buffer.read(min(1 << 18, size - n))):
+                f.write(b); n += len(b)
+        if n != size:
+            sys.exit('The connection ended before the file was complete.')
+        q = free_name(p); os.rename(t, q); print(shown(q))
+    finally:
+        if os.path.exists(t):
+            os.remove(t)
+
+
+def main():
+    a = sys.argv[1:]
+    try:
+        if a[:1] == ['serve']: serve()
+        elif a[:1] == ['get'] and len(a) > 1: get(a[1], int(a[2]) if len(a) > 2 else 0)
+        elif a[:1] == ['put'] and len(a) == 3: put(a[1], int(a[2]))
+        elif a[:1] == ['path'] and len(a) == 2: print(real(a[1]))
+        elif a[:1] == ['state']: cpu(); time.sleep(.3); print(json.dumps(state(), ensure_ascii=False))
+        elif a[:1] == ['computers']:
+            for i, c in enumerate(computers(), 1): print('%d  %-24s %s' % (i, c['name'], c['since']))
+        elif a[:1] == ['forget'] and len(a) == 2: forget(computers()[int(a[1]) - 1]['key'])
+        else: print(open(__file__, encoding='utf-8').read().split('\nimport ', 1)[0].replace('# ', '')); sys.exit(2)
+    except (OSError, ValueError, IndexError) as e:
+        sys.exit(e.strerror if isinstance(e, OSError) and e.strerror else str(e))
+
+
+if __name__ == '__main__':
+    main()

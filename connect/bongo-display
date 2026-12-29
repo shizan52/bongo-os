@@ -1,0 +1,45 @@
+#!/bin/bash
+# Screen adaptation: find the real resolution/DPI of whatever display this machine has and fit the console to it.
+. /usr/libexec/bongo/lib.sh
+
+res() {
+  s=$(cat /sys/class/graphics/fb0/virtual_size 2>/dev/null)
+  if [ -n "$s" ]; then echo "${s%,*}x${s#*,}"; return; fi
+  for m in /sys/class/drm/card*-*/modes; do
+    [ -f "$m" ] || continue
+    r=$(head -n1 "$m" 2>/dev/null); [ -n "$r" ] && { echo "$r"; return; }
+  done
+  echo unknown
+}
+
+dpi() {   # from EDID physical width (cm, byte 21)
+  r=$(res); px=${r%x*}
+  for e in /sys/class/drm/card*-*/edid; do
+    [ -s "$e" ] || continue
+    w=$(od -An -tu1 -j21 -N1 "$e" 2>/dev/null | tr -d ' ')
+    case "$w$px" in ''|*[!0-9]*) continue ;; esac
+    [ "$w" -gt 0 ] && { echo $(( px * 254 / (w * 100) )); return; }
+  done
+  echo 0
+}
+
+case "$1" in
+  info|"") res ;;
+  dpi) dpi ;;
+  apply)
+    r=$(res); w=${r%x*}
+    case "$w" in ''|*[!0-9]*) exit 0 ;; esac
+    d=$(dpi); f=
+    if   [ "$w" -ge 3000 ]; then f=ter-v32n
+    elif [ "$w" -ge 2400 ]; then f=ter-v24n
+    elif [ "$w" -ge 1800 ]; then f=ter-v20n
+    fi
+    [ "$d" -ge 220 ] && [ -z "$f" ] && f=ter-v20n
+    echo "$r" > /run/bongo/display
+    if [ -n "$f" ]; then
+      for t in /dev/tty1; do setfont -C "$t" "$f" 2>/dev/null; done && log "display $r (dpi $d) -> console font $f"
+    else
+      log "display $r (dpi $d) -> default console font"
+    fi ;;
+esac
+exit 0

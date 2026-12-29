@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>New tab</title>
+<link rel="icon" href="img/freedom-32.png">
+<link rel="stylesheet" href="common.css">
+<link rel="stylesheet" href="start.css">
+</head>
+<body>
+<nav id="places" aria-label="Browser pages">
+  <a data-open="chrome://bookmarks/"><svg><use href="icons.svg#star"/></svg>Bookmarks</a>
+  <a data-open="chrome://history/"><svg><use href="icons.svg#history"/></svg>History</a>
+  <a data-open="chrome://downloads/"><svg><use href="icons.svg#download"/></svg>Downloads</a>
+  <a data-open="chrome://password-manager/passwords"><svg><use href="icons.svg#key"/></svg>Passwords</a>
+  <a data-open="chrome://settings/"><svg><use href="icons.svg#gear"/></svg>Settings</a>
+  <button id="look" title="What this page shows" aria-expanded="false"><svg><use href="icons.svg#edit"/></svg></button>
+</nav>
+<form id="look-box" class="card" hidden>
+  <b>This page shows</b>
+  <label><input type="checkbox" name="tiles"> Shortcuts</label>
+  <label><input type="checkbox" name="recent"> Recently closed tabs</label>
+  <label><input type="checkbox" name="cards"> Bongo AI, Tor, extensions</label>
+  <b>Searching</b>
+  <label><input type="checkbox" name="suggest"> Suggestions while I type (asks Google)</label>
+  <label><input type="checkbox" name="panel"> Overlay network results beside every search</label>
+  <button type="button" id="reset" class="link">Bring back the first shortcuts</button>
+</form>
+<main>
+  <h1><img src="img/freedom-128.png" alt="">Freedom</h1>
+  <form id="search" autocomplete="off">
+    <svg><use href="icons.svg#search"/></svg>
+    <input id="q" type="text" aria-label="Search Google or type a web address" placeholder="Search Google or type a web address" spellcheck="false" autocomplete="off">
+    <button id="clear" type="button" title="Clear" hidden><svg><use href="icons.svg#x"/></svg></button>
+    <button id="go" title="Go"><svg><use href="icons.svg#right"/></svg></button>
+    <ul id="hints" hidden></ul>
+  </form>
+  <div id="tiles"></div>
+  <section id="recent" hidden><h2>Recently closed</h2><div class="chips"></div></section>
+  <div id="cards">
+    <button class="card" data-do="ai"><img src="img/bongo-48.png" alt=""><span><b>Bongo AI</b>Ask, translate, summarise a page</span></button>
+    <button class="card" data-do="tor"><img src="img/tor-48.png" alt=""><span><b>Tor window</b>Hides where you are, opens .onion</span></button>
+    <button class="card" data-open="https://chromewebstore.google.com/category/extensions"><i class="pic"><svg><use href="icons.svg#puzzle"/></svg></i><span><b>Add extensions</b>From the Chrome Web Store</span></button>
+    <button class="card" data-do="downloads"><i class="pic folder"><svg><use href="icons.svg#folder"/></svg></i><span><b>My downloads</b>Open D:\Downloads in Files</span></button>
+  </div>
+</main>
+<footer><kbd>Ctrl</kbd> <kbd>T</kbd> new tab<i></i><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>T</kbd> bring back a closed tab<i></i><kbd>Ctrl</kbd> <kbd>F</kbd> find in the page<i></i><kbd>Ctrl</kbd> <kbd>+</kbd> <kbd>−</kbd> larger, smaller</footer>
+<dialog id="edit">
+  <form method="dialog">
+    <h2>Shortcut</h2>
+    <label>Name<input name="t" maxlength="40" required></label>
+    <label>Address<input name="u" maxlength="1000" placeholder="example.com" required></label>
+    <menu><button type="button" id="del" class="link danger">Remove</button><button type="button" id="no">Cancel</button><button class="main" value="ok">Save</button></menu>
+  </form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<script src="start.js"></script>
+</body>
+</html>

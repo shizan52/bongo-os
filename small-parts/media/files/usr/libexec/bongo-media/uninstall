@@ -1,0 +1,8 @@
+#!/bin/sh
+# Removes the media player: its update layer (so it does not come back at the next boot) and its files.  Your own files are not touched.
+. /usr/libexec/bongo/lib.sh
+rm -f "$B"/layers/*-media-*.tgz "$B"/layers/*-media-*.tgz.sig
+rm -f /usr/share/bongo/apps/media.app /usr/bin/bongo-media
+rm -rf /usr/libexec/bongo-media /var/cache/bongo-media-fonts
+sync
+echo "The media player was removed."

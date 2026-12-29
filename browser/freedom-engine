@@ -1,0 +1,137 @@
+#!/usr/bin/python3 -I
+"""freedom-engine - turns Arch's Chromium into Freedom, without touching the package's own files.
+   freedom-engine build      (root)  /usr/lib/freedom-engine: hard links to the engine's files (no extra space), and changed
+                             copies of a few: the name in the texts and the logo. Rebuilt when pacman has brought a new
+                             engine - a browser that is open keeps its old files until it is closed, so an update never breaks it.
+   freedom-engine profile    (the browser's user)  a new profile gets Freedom's first settings (the user may change every one of them);
+                             an old one is marked "closed properly", so that the tabs come back also after a power cut.
+                             It prints the open tabs of the first Freedom (0.1-0.3) for a new profile: the launcher opens them again."""
+import hashlib, json, os, re, shutil, struct, sys
+
+SRC = '/usr/lib/chromium'; DST = '/usr/lib/freedom-engine'; SHARE = '/usr/share/bongo/freedom'; FORMAT = '5'          # FORMAT: raise it when build() changes
+OWN = 'cfoeboeafgjijdpbhjebdoamfcbkglak'; ADS = 'ddkjiahejlhfcafbddmgiahcphecmpfh'                                # our extension, uBlock Origin Lite
+LOGOS = {                                                               # Chromium's logo in its resource files (sha256, 32 characters): size
+    'c29f2c754d619246062db49e4ba1c3b8': 32, 'fdbe4e892e67409252283e2eb1faa05a': 16, '8a9918695448c5592ca69c103acd2a5c': 16,
+    '926700351f770f2ae5d1298c75aa269d': 64, '2c1d17921ced4b60a2cc6e1fd96aeb39': 16, 'aa925e4c764b307240c494096158678a': 64,
+    'ae9d84286a3fe2f8f011ae2f38adbb7d': 128, '190dc5dbd72d856627acdc86acec90ec': 256, 'a393eac540413ebbc51ba033b96d6f87': 16,
+    '7a431699c78af352352932f6dd4e0484': 24, 'aa7f129dcfe02276ebd365781c6a0c3c': 64, 'ea2d5a7c15ae1e03138d2bb227d3ed46': 128,
+}
+
+
+def pak(path, change):
+    """rewrite a Chromium resource file (format 5): change(data) gives the new bytes of one resource, or None"""
+    d = open(path, 'rb').read(); ver, enc, n, na = struct.unpack_from('<IB3xHH', d, 0)
+    if ver != 5: raise ValueError('format %d' % ver)
+    e = [struct.unpack_from('<HI', d, 12 + 6 * i) for i in range(n + 1)]; al = d[12 + 6 * (n + 1):12 + 6 * (n + 1) + 4 * na]
+    pos = 12 + 6 * (n + 1) + 4 * na; table = b''; body = []; hits = 0
+    for i in range(n):
+        b = d[e[i][1]:e[i + 1][1]]; c = change(b)
+        if c is not None and c != b: b = c; hits += 1
+        table += struct.pack('<HI', e[i][0], pos); body.append(b); pos += len(b)
+    return d[:12] + table + struct.pack('<HI', 0, pos) + al + b''.join(body), hits
+
+
+def text(b):
+    if b'Chromium' not in b and b'anaged by your organization' not in b or b[:2] == b'\x1f\x8b': return None
+    b = b.replace(b'anaged by your organization', b'anaged by Bongo OS')      # one of our settings can only be made as a rule for the computer (build_freedom.py: policies)
+    return re.sub(rb'Chromium(?! Authors| open source| [Pp]roject| ?OS)', b'Freedom', b)
+
+
+def logo(b):
+    if b[:4] != b'\x89PNG': return None
+    size = LOGOS.get(hashlib.sha256(b).hexdigest()[:32])
+    return open('%s/ext/img/freedom-%d.png' % (SHARE, size), 'rb').read() if size else None
+
+
+def build():
+    exe = os.stat(SRC + '/chromium'); mark = '%s %d %d' % (FORMAT, exe.st_ino, exe.st_mtime_ns)
+    try:
+        if open(DST + '/.mark').read() == mark and os.stat(DST + '/chromium').st_ino == exe.st_ino: return
+    except OSError: pass
+    new = DST + '.new'; shutil.rmtree(new, ignore_errors=True); os.makedirs(new + '/locales')
+    def same(f):                                                        # a hard link: no extra space, and the old file stays while a browser uses it
+        try: os.link(SRC + '/' + f, new + '/' + f)
+        except OSError: shutil.copy2(SRC + '/' + f, new + '/' + f)       # another disk: a real copy
+    for f in os.listdir(SRC):
+        if f not in ('locales', 'chrome-sandbox'): same(f)              # no setuid helper: user namespaces do its work
+    for f in os.listdir(SRC + '/locales'): same('locales/' + f)
+    for f, how in [('locales/%s.pak' % x, text) for x in ('en-US', 'en-GB', 'bn')] + [(x, logo) for x in ('chrome_100_percent.pak', 'chrome_200_percent.pak', 'resources.pak')]:
+        try:
+            data, hits = pak(SRC + '/' + f, how)
+            if hits: os.unlink(new + '/' + f); open(new + '/' + f, 'wb').write(data)
+            print('freedom-engine: %s: %d changed' % (f, hits))
+        except (OSError, ValueError, struct.error) as e: print('freedom-engine: %s stays as it is (%s)' % (f, e))
+    open(new + '/.mark', 'w').write(mark)
+    old = DST + '.old'; shutil.rmtree(old, ignore_errors=True)
+    if os.path.exists(DST): os.rename(DST, old)
+    os.rename(new, DST); shutil.rmtree(old, ignore_errors=True)
+
+
+def merge(a, b):
+    for k, v in b.items():
+        if isinstance(v, dict) and isinstance(a.get(k), dict): merge(a[k], v)
+        else: a[k] = v
+
+
+FIRST = {
+    'browser': {'show_home_button': True, 'custom_chrome_frame': True, 'enable_spellchecking': True, 'window_placement': {'maximized': True}},
+    'homepage_is_newtabpage': True, 'session': {'restore_on_startup': 1}, 'bookmark_bar': {'show_on_all_tabs': False, 'show_apps_shortcut': False, 'show_tab_groups': False},
+    'download': {'default_directory': '/data/Downloads', 'directory_upgrade': True, 'prompt_for_download': False}, 'savefile': {'default_directory': '/data/Downloads'}, 'selectfile': {'last_directory': '/data'},
+    'extensions': {'pinned_extensions': [OWN, ADS]}, 'signin': {'allowed': False, 'allowed_on_next_startup': False}, 'NewTabPage': {'FooterVisible': False},
+    'ntp_footer': {'settings': {'extension_attribution': False}}, 'omnibox': {'show_ai_mode_omnibox_button': False, 'prevent_url_elisions': False},
+    'intl': {'accept_languages': 'en-US,en,bn', 'selected_languages': 'en-US,en,bn'}, 'spellcheck': {'dictionaries': ['en-US']}, 'translate_recent_target': 'bn',
+    'privacy_sandbox': {'m1': {'topics_enabled': False, 'fledge_enabled': False, 'ad_measurement_enabled': False}}, 'profile': {'name': 'Freedom'},
+}
+LOCAL = {'background_mode': {'enabled': False}, 'performance_tuning': {'high_efficiency_mode': {'state': 2}}, 'browser': {'first_run_finished': True}}
+
+
+def write(path, o):
+    t = path + '.new'
+    with open(t, 'w') as f: json.dump(o, f, separators=(',', ':'))
+    os.replace(t, path)
+
+
+def record(data):
+    """one record of a LevelDB file: masked CRC-32C, length, type "whole", data"""
+    c = 0xffffffff
+    for x in b'\1' + data:
+        c ^= x
+        for _ in range(8): c = c >> 1 ^ (0x82f63b78 & -(c & 1))
+    c ^= 0xffffffff; return struct.pack('<IHB', ((c >> 15 | c << 17) + 0xa282ead8) & 0xffffffff, len(data), 1) + data
+
+
+def blocker(base):
+    """the ad blocker's first settings: it hides advertisements and trackers, but never closes a whole site ("strict blocking" off,
+    the user can switch it on). Its storage is a LevelDB; version '' makes it do the rest of its own first start."""
+    d = base + '/Default/Local Extension Settings/' + ADS; os.makedirs(d, mode=0o700, exist_ok=True)
+    k = b'rulesetConfig'; v = json.dumps({'version': '', 'enabledRulesets': [], 'autoReload': True, 'showBlockedCount': False, 'strictBlockMode': False,
+                                          'popupBlockMode': True, 'developerMode': False, 'hasBroadHostPermissions': True}, separators=(',', ':')).encode()
+    size = bytes([len(v) & 127 | 128, len(v) >> 7])                     # the length as a "varint" (128 to 16383)
+    name = b'leveldb.BytewiseComparator'
+    with open(d + '/000003.log', 'wb') as f: f.write(record(struct.pack('<QI', 1, 1) + b'\1' + bytes([len(k)]) + k + size + v))
+    with open(d + '/MANIFEST-000001', 'wb') as f: f.write(record(b'\1' + bytes([len(name)]) + name + b'\2\0\3\2\4\0'))
+    with open(d + '/CURRENT', 'w') as f: f.write('MANIFEST-000001\n')
+
+
+def profile(base):
+    p = base + '/Default/Preferences'; os.makedirs(base + '/Default', mode=0o700, exist_ok=True)
+    try: d = json.load(open(p))
+    except (OSError, ValueError): d = None
+    if d is None:
+        write(p, FIRST)
+        try: s = json.load(open(base + '/Local State'))
+        except (OSError, ValueError): s = {}
+        merge(s, LOCAL); write(base + '/Local State', s); open(base + '/First Run', 'a').close(); blocker(base)
+        try: tabs = [t.get('url', '') for k in json.load(open(os.path.dirname(base) + '/Freedom/sessionRestore.json'))['state']['tasks'] for t in k['tabs']]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError): tabs = []
+        for u in tabs[-10:]:
+            if re.fullmatch(r'https?://[^\s\x00-\x1f]{3,2000}', u or '') and '.onion' not in u: print(u)
+    else:
+        if isinstance(d.get('profile'), dict) and d['profile'].get('exit_type') not in (None, 'Normal'):
+            d['profile'].update(exit_type='Normal', exited_cleanly=True); write(p, d)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['build']: build()
+    elif sys.argv[1:2] == ['profile'] and len(sys.argv) == 3: profile(sys.argv[2])
+    else: sys.exit(__doc__)

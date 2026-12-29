@@ -1,0 +1,14 @@
+name: Something does not work
+description: Tell us what happened, on which computer.
+body:
+  - type: textarea
+    id: what
+    attributes: { label: What happened?, description: What did you do, what did you expect, and what did you see? }
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes: { label: Version, description: "Settings, Bongo Update shows it, for example 0.9.0." }
+    validations: { required: true }
+  - type: input
+    id: computer
+    attributes: { label: Computer, description: "Maker and model, memory, graphics." }

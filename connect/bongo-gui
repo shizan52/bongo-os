@@ -1,0 +1,210 @@
+#!/bin/bash
+# bongo-gui - runs ONE program that has windows - Freedom, a Windows program through Wine, a Linux program, a Kali GUI tool - on a
+# console of its own, inside labwc (a small Wayland window manager, github.com/labwc/labwc) with Xwayland for X11 programs.
+# Its windows can be minimised, maximised, moved, snapped and closed; the Bongo taskbar stays below them (bongo-home draws it into
+# the session, found through /run/bongo/gui/vtN). Nothing of it stays in RAM: when the program ends, the session ends too.
+#   bongo gui <program> [args]      e.g.  bongo gui foot   ·   bongo win setup.exe   ·   bongo kali gui wireshark
+#   bongo gui install               installs labwc, Xwayland, seatd and a terminal (foot) from Arch
+#   bongo gui prepare               (the desktop, when it is idle after the start) lets udev look at the input devices once: the first session then need not wait for it
+# Input devices are described to labwc by udev, which Bongo does not keep running: it runs only while a session is open - as does
+# a compressed swap in RAM (zram), so that a browser with many tabs makes the laptop slower instead of being killed.
+# The touchpad / mouse follow Settings (tap to click, scrolling direction, left-handed, speed, touchpad off).
+# libinput needs 0.2 s to look at a laptop's input devices: labwc starts without any and gets them a moment later, while the program loads.
+# How long this takes is what the user waits for when a program opens: every step here is a shell built-in where possible (a process costs 1 to
+# 3 ms), nothing waits that need not, and with BONGO_GUI_EARLY=1 the program starts at the same moment as labwc (it finds the socket already there;
+# the one for X11 programs too: console N has the display :N, see bongo-vt. BONGO_X_USER is the user who may use it. Descriptors 40 and 41 are these
+# sockets when bongo-win has made them already: no process that stays may keep them open).
+set -u
+[ "${BONGO_X:-0}" != 0 ] && keep=' 40 41 ' || keep=
+for f in /proc/self/fd/*; do f=${f##*/}; [ "$f" -gt 2 ] && [ "$f" != 255 ] && [ "$keep" = "${keep/ $f }" ] && eval "exec $f>&-"; done      # openvt leaves the console open in all its children: the helpers below would keep it busy (no 2> here: bash would lose its messages)
+L=/usr/libexec/bongo
+S=/run/bongo/gui                                                          # one file per open session: vtN = its socket (root only)
+DRM=/run/udev/data                                                        # udev's notes about the devices
+need() { [ -x /usr/bin/labwc ] && [ -x /usr/bin/seatd ] && [ -x /usr/bin/Xwayland ]; }
+udev_screen() { local n; for n in /sys/class/drm/card[0-9]*/dev; do [ "${n%-*}" = "$n" ] && read -r n < "$n" && [ -e "$DRM/c$n" ] && return 0; done 2> /dev/null; return 1; }      # udev knows the graphics chip
+udev_look() { udevadm trigger --action=add --subsystem-match=drm --subsystem-match=sound --subsystem-match=video4linux 2> /dev/null; udevadm settle -t 10 2> /dev/null; }
+udev_end() { udevadm control --exit 2> /dev/null || pkill -x systemd-udevd; }
+case "${1:-}" in
+  install) exec pacman -S --needed --noconfirm labwc xorg-xwayland seatd foot grim ttf-dejavu ttf-liberation noto-fonts ;;
+  ready) need; exit ;;
+  prepare)
+    need && ! udev_screen && ! pgrep -x systemd-udevd > /dev/null || exit 0
+    exec 9> /run/bongo/gui.lock; flock 9
+    /usr/lib/systemd/systemd-udevd --daemon 9>&- && udev_look && udev_end; exit ;;
+  ""|-h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
+# typed in the Terminal, or over the network: there is no screen here. The desktop opens it like a program from Start (its pipe takes orders from root only)
+if [ "$1" != look ] && [ "$1" != --config ] && [ -z "${BONGO_VT:-}" ] && [ -p /run/bongo/home-open ] && [ "$EUID" = 0 ] && need; then
+  case $(tty 2> /dev/null) in
+    /dev/tty[0-9]*) ;;
+    *) if pidof bongo-home > /dev/null; then
+         mkdir -p -m 0700 /run/bongo/open; f=/run/bongo/open/run-$$; n=; for a; do case $a in -*|*/bongo-*|__*|env|*=*|"") ;; *) n=${a##*/}; break ;; esac; done
+         { printf 'rm -f -- "$0"; cd -- %q\n' "$PWD"; for v in BONGO_GUI_RUNTIME BONGO_GUI_UMASK BONGO_GUI_MAX BONGO_GUI_ICON BONGO_GUI_EARLY BONGO_X_USER BONGO_WIN_CWD; do [ -n "${!v+x}" ] && printf 'export %s=%q\n' "$v" "${!v}"; done
+           printf 'exec %q' "$L/bongo-gui"; printf ' %q' "$@"; echo; } > "$f"
+         printf 'run\t%s\t%s\n' "${n:-Program}" "$f" > /run/bongo/home-open; echo "${n:-The program} opens on the screen."; exit 0
+       fi ;;
+  esac
+fi
+[ "${1:-}" = --config ] || need || { [ -n "${BONGO_VT:-}" ] && $L/bongo-vt text "$BONGO_VT"; echo "bongo gui: the window session is not installed - run: bongo gui install"; exit 1; }
+
+declare -A C                                                              # the desktop's settings
+[ -r /boot/bongo/config/ui.conf ] && while IFS='=' read -r k v; do [ -n "$k" ] && [ -z "${C[$k]+x}" ] && C[$k]=$v; done < /boot/bongo/config/ui.conf
+yes() { [ "${C[$1]:-$2}" = 1 ] && REPLY=yes || REPLY=no; }
+speed() { local v=${C[$1]:-5} s=; [[ $v =~ ^[0-9]+$ ]] || v=5; v=$(((v - 5) * 20)); [ $v -gt 100 ] && v=100; [ $v -lt 0 ] && { s=-; v=$((-v)); }; printf -v REPLY '%s%d.%02d' "$s" $((v / 100)) $((v % 100)); }
+
+session_config() {                                                        # labwc's settings, from the desktop's own
+  local d=$1 keys='' k t rule='' icon='' mspeed pspeed lefty tap natural pad bar=2b2a35 text=ffffff off=a9a7b5 line=3d3b4a hover=47455a
+  # the desktop's keys (Win+D, Alt+Tab, Print, volume ...) act in bongo-home; the program in front must not see them too
+  for k in A-Tab A-S-Tab W-Tab W-a W-c W-d W-e W-i W-l W-m W-n W-p W-r W-s W-u W-v W-x W-comma W-period W-S-s W-1 W-2 W-3 W-4 W-5 W-6 W-7 W-8 W-9 W-0 C-S-Escape Print \
+           XF86AudioRaiseVolume XF86AudioLowerVolume XF86AudioMute XF86AudioMicMute XF86MonBrightnessUp XF86MonBrightnessDown XF86TouchpadToggle; do
+    keys+="    <keybind key=\"$k\"><action name=\"None\"/></keybind>"$'\n'
+  done
+  speed mspeed; mspeed=$REPLY; speed pspeed; pspeed=$REPLY; yes lefty 0; lefty=$REPLY; yes tap 1; tap=$REPLY; yes natural 0; natural=$REPLY; yes padon 1; pad=$REPLY
+  [ "${BONGO_GUI_MAX:-1}" = c ] && rule='  <windowRules><windowRule identifier="*" type="normal"><action name="AutoPlace" policy="cascade"/></windowRule></windowRules>'      # in the middle, a second one a little beside it (a Windows program: Wine puts them all into the corner)
+  [ "${BONGO_GUI_MAX:-1}" = 1 ] && rule='  <windowRules><windowRule identifier="*" type="normal"><action name="Maximize"/></windowRule></windowRules>'
+  [[ ${BONGO_GUI_ICON:-} =~ ^/[A-Za-z0-9._/+-]+$ ]] && icon="    <fallbackAppIcon>$BONGO_GUI_ICON</fallbackAppIcon>"$'\n'      # the program's own picture in its title, also when labwc does not find it by itself
+  [ -d "$d" ] || mkdir -p -m 0700 "$d"
+  IFS= read -r -d '' t <<X
+<?xml version="1.0"?>
+<labwc_config>
+  <core><decoration>server</decoration><gap>0</gap></core>
+  <placement><policy>center</policy></placement>
+  <theme><cornerRadius>8</cornerRadius><keepBorder>yes</keepBorder><maximizedDecoration>titlebar</maximizedDecoration><dropShadows>yes</dropShadows>
+    <titlebar><layout>icon:iconify,max,close</layout><showTitle>yes</showTitle></titlebar>
+$icon    <font><name>Noto Sans</name><size>11</size></font>
+  </theme>
+  <focus><followMouse>no</followMouse><raiseOnFocus>no</raiseOnFocus></focus>
+  <snapping><overlay><enabled>yes</enabled></overlay></snapping>
+$rule
+  <keyboard>
+    <repeatRate>30</repeatRate><repeatDelay>400</repeatDelay>
+    <keybind key="A-F4"><action name="Close"/></keybind>
+    <keybind key="W-Up"><action name="Maximize"/></keybind>
+    <keybind key="W-Down"><action name="If"><query maximized="yes"/><then><action name="UnMaximize"/></then><else><action name="Iconify"/></else></action></keybind>
+    <keybind key="W-Left"><action name="SnapToEdge" direction="left"/></keybind>
+    <keybind key="W-Right"><action name="SnapToEdge" direction="right"/></keybind>
+$keys  </keyboard>
+  <mouse><default/></mouse>
+  <libinput>
+    <device category="default"><pointerSpeed>$mspeed</pointerSpeed><leftHanded>$lefty</leftHanded></device>
+    <device category="touchpad"><tap>$tap</tap><tapButtonMap>lrm</tapButtonMap><tapAndDrag>yes</tapAndDrag><naturalScroll>$natural</naturalScroll><leftHanded>$lefty</leftHanded><pointerSpeed>$pspeed</pointerSpeed><disableWhileTyping>yes</disableWhileTyping><sendEventsMode>$pad</sendEventsMode></device>
+  </libinput>
+</labwc_config>
+X
+  printf '%s' "$t" > "$d/rc.xml"
+  [ "${C[dark]:-1}" = 0 ] && { bar=f1f0f6; text=1b1a22; off=77757f; line=d5d3de; hover=dddbe6; }
+  IFS= read -r -d '' t <<X
+border.width: 1
+window.titlebar.padding.height: 6
+window.titlebar.padding.width: 6
+window.active.border.color: #$line
+window.inactive.border.color: #$line
+window.active.title.bg.color: #$bar
+window.inactive.title.bg.color: #$bar
+window.active.label.text.color: #$text
+window.inactive.label.text.color: #$off
+window.active.button.unpressed.image.color: #$text
+window.inactive.button.unpressed.image.color: #$off
+window.button.width: 34
+window.button.height: 26
+window.button.spacing: 2
+window.button.hover.bg.color: #$hover
+window.button.hover.bg.corner-radius: 6
+osd.bg.color: #$bar
+osd.border.color: #$line
+osd.label.text.color: #$text
+X
+  printf '%s' "$t" > "$d/themerc-override"
+}
+
+# swap in RAM wants other rules than swap on a disk: use it before the programs' own files are dropped (this laptop's disk is slow, and would have
+# to read them again), page by page, and without a second compressor (zswap) in front. 34 open tabs: 1.0 s instead of 4.5 s waiting for the disk
+swap_rules() { local v=/proc/sys/vm; { echo $1 > $v/swappiness; echo $2 > $v/page-cluster; echo $3 > $v/watermark_scale_factor; echo $4 > /sys/module/zswap/parameters/enabled; } 2> /dev/null; }
+zram_on() {
+  local x kb
+  [ -e /sys/block/zram0 ] || modprobe zram num_devices=1 2> /dev/null || return
+  [ "$(cat /sys/block/zram0/disksize 2> /dev/null)" = 0 ] || return
+  echo zstd > /sys/block/zram0/comp_algorithm; read -r x kb x < /proc/meminfo; echo ${kb}K > /sys/block/zram0/disksize      # as much as the RAM; full it takes about a third of it
+  mkswap /dev/zram0 > /dev/null 2>&1 && swapon -p 100 /dev/zram0 && swap_rules 150 0 100 0
+}
+zram_off() { grep -q zram0 /proc/swaps 2> /dev/null && swapoff /dev/zram0 && echo 1 > /sys/block/zram0/reset && swap_rules 10 3 10 1; modprobe -r zram 2> /dev/null; }
+
+# seatd hands the screen and the keyboard to the session in front. One of it serves all open sessions; seatd-launch would start one per
+# program, and the second one - or one after a crash - refuses to run
+seat_runs() { local p=; [ -S /run/seatd.sock ] && [ -r /run/bongo/gui.seat ] && read -r p < /run/bongo/gui.seat && [ -n "$p" ] && [ -d "/proc/$p" ]; }
+seat_on() {
+  seat_runs && return
+  pkill -x seatd 2> /dev/null; rm -f /run/seatd.sock
+  setsid seatd -l error > /run/bongo/gui.seatd 2>&1 < /dev/null 9>&- 40>&- 41>&- & echo $! > /run/bongo/gui.seat
+  for _ in {1..300}; do [ -S /run/seatd.sock ] && return; read -rt 0.01 -u "$nap"; done
+  echo "bongo gui: the seat service did not start:"; cat /run/bongo/gui.seatd
+}
+seat_off() { pkill -x seatd; rm -f /run/seatd.sock /run/bongo/gui.seatd /run/bongo/gui.seat; }
+
+if [ "$1" = look ]; then                                                   # dark or light, the mouse ... were changed in Settings: the open sessions take it over
+  for d in /run/bongo/gui.cfg-*; do [ -f "$d/rc.xml" ] || continue; BONGO_GUI_MAX=0; grep -q 'name="Maximize"/></windowRule' "$d/rc.xml" && BONGO_GUI_MAX=1; grep -q 'policy="cascade"' "$d/rc.xml" && BONGO_GUI_MAX=c; BONGO_GUI_ICON=$(sed -n 's:.*<fallbackAppIcon>\(.*\)</fallbackAppIcon>.*:\1:p' "$d/rc.xml"); session_config "$d"; done
+  pkill -HUP -x labwc; exit 0
+fi
+[ "$1" = --config ] && { session_config "$2"; exit; }                      # (for tests: only the settings of a session, into a folder)
+trap : TERM HUP INT                                                       # told to end: the session does it, then this script cleans up
+[ -d $S ] || mkdir -p -m 0700 $S; [ -O $S ] || exit 1
+exec {nap}<> <(:)                                                         # (a pipe that never says anything: "read -t" on it waits without a process)
+vt=${BONGO_VT:-}
+if [ -z "$vt" ]; then tty=$(tty 2> /dev/null); vt=${tty#/dev/tty}; case $vt in ''|*[!0-9]*) vt=x$$ ;; esac; fi
+exec 9> /run/bongo/gui.lock                                                # two programs starting or ending at once take turns
+others() { local f; for f in $S/vt*; do [ -e "$f" ] && [ "$f" != "$S/vt$vt" ] && return 0; done; return 1; }
+flock 9
+: > "$S/vt$vt"
+late=                                                                     # the input devices come when labwc is ready
+if ! others; then
+  late=1; ls=($DRM/c13:*); [ -e "${ls[0]}" ] && rm -f "${ls[@]}"
+  if [ ! -e /run/bongo/gui.udev ] && ! pgrep -x systemd-udevd > /dev/null; then
+    : > /run/bongo/gui.udev
+    if udev_screen; then /usr/lib/systemd/systemd-udevd --daemon 9>&- {nap}>&- 40>&- 41>&- &
+    else /usr/lib/systemd/systemd-udevd --daemon 9>&- {nap}>&- 40>&- 41>&-; udev_look; fi
+  fi
+fi
+grep -q '^/' /proc/swaps || { ( exec 9>&- 40>&- 41>&-; read -rt 4 -u "$nap"; zram_on ) > /dev/null 2>&1 & }      # not in the first seconds: they belong to the program
+seat_on
+# windows get minimise, maximise and close buttons (GTK's own default is only "close")
+sch=/usr/share/glib-2.0/schemas
+[ -f $sch/90_bongo.gschema.override ] && [ ! $sch/gschemas.compiled -nt $sch/90_bongo.gschema.override ] && glib-compile-schemas $sch 2> /dev/null
+flock -u 9
+
+export XDG_RUNTIME_DIR=${BONGO_GUI_RUNTIME:-/run/user/0} XKB_DEFAULT_LAYOUT=${XKB_DEFAULT_LAYOUT:-us} MOZ_ENABLE_WAYLAND=1 XCURSOR_THEME=${XCURSOR_THEME:-Adwaita} XCURSOR_SIZE=${XCURSOR_SIZE:-24} XDG_CURRENT_DESKTOP=Bongo:labwc:wlroots
+[ -d "$XDG_RUNTIME_DIR" ] || mkdir -p -m 0700 "$XDG_RUNTIME_DIR"
+cfg=/run/bongo/gui.cfg-$vt; [ -e "$cfg" ] && rm -rf "$cfg"; session_config "$cfg"
+early=${BONGO_GUI_EARLY:-}; front=${BONGO_VT:-0}
+x=${BONGO_VT:-0}; [ "$x" -ge 8 ] 2> /dev/null || x=                       # its display for X11 programs, unless something else has that number
+if [ -n "$x" ] && [ "${BONGO_X:-}" != "$x" ]; then p=; [ -r "/tmp/.X$x-lock" ] && read -r p < "/tmp/.X$x-lock"; [ "${BONGO_X:-}" = 0 ] || { [ -n "$p" ] && kill -0 $p 2> /dev/null; } && x=; fi
+[ "$early" = x ] && [ -z "$x" ] && early=                                 # (x: the program may be one for X11)
+inputs=; [ -n "$late" ] && inputs='udevadm trigger --action=add --subsystem-match=input' && export WLR_LIBINPUT_NO_DEVICES=1
+{ [ -z "$early" ] && [ -n "$inputs" ] && echo "unset WLR_LIBINPUT_NO_DEVICES; $inputs &"; printf 'exec'; printf ' %q' "$@"; echo; } > "$cfg/run"
+# a program that drops root (Freedom) gets its own runtime folder from its launcher; its group may use the session's socket
+[ -n "${BONGO_GUI_UMASK:-}" ] && umask "$BONGO_GUI_UMASK"
+unset BONGO_GUI_RUNTIME BONGO_GUI_UMASK BONGO_GUI_MAX BONGO_GUI_ICON BONGO_GUI_EARLY BONGO_VT
+sock=$XDG_RUNTIME_DIR/wayland-$vt
+[ "$front" = 0 ] && clear 2> /dev/null
+[ -e /run/bongo/gui.plain ] && export WLR_DRM_NO_MODIFIERS=1              # (tools/rec.py: pictures that a recorder can read)
+start="bash $cfg/run"; client=
+if [ -n "$early" ]; then                                                   # the program starts now, beside labwc; when it has ended it says so through "end", and labwc ends
+  mkfifo -m 0600 "$cfg/end"; printf '%s\nexec cat %s\n' "${inputs:+$inputs &}" "$cfg/end" > "$cfg/wait"; start="bash $cfg/wait"
+  ( exec 9>&- 40>&- 41>&-; p=; trap '[ -n "$p" ] && kill $p 2> /dev/null; exit' TERM
+    while [ ! -s "$S/vt$vt" ]; do read -rt 0.005 -u "$nap"; done
+    [ -n "$x" ] && export DISPLAY=:$x; [ -n "$x" ] && [ -n "${BONGO_X_USER:-}" ] && export XAUTHORITY=/run/bongo/apps/x$x.auth; unset BONGO_X BONGO_X_USER
+    export WAYLAND_DISPLAY=${sock##*/}; bash "$cfg/run" {nap}>&- & p=$!; wait $p; echo > "$cfg/end" ) &
+  client=$!
+fi
+rm -f "$sock"
+( umask 077; while [ ! -S "$sock" ]; do read -rt 0.005 -u "$nap"; done; printf '%s\n' "$sock" > "$S/vt$vt" ) 9>&- 40>&- 41>&- &      # from now on bongo-home can show the taskbar in it
+LD_PRELOAD=$L/gui-socket.so BONGO_HOLD=1 WLR_XWAYLAND=$L/bongo-vt LIBSEAT_BACKEND=seatd $L/bongo-vt session "$front" "$sock" labwc -C "$cfg" -S "$start" 9>&- {nap}>&-
+rc=$?
+[ -n "$client" ] && kill "$client" 2> /dev/null
+flock 9
+rm -rf "$S/vt$vt" "$S/drawn-${sock##*/}" "$cfg" "$sock"
+[ -n "$x" ] && rm -f "/run/bongo/apps/x$x.auth" "/tmp/.X$x-lock" "/tmp/.X11-unix/X$x"
+if ! others; then                                                          # the last session has ended: nothing of it stays
+  [ -e /run/bongo/gui.udev ] && { rm -f /run/bongo/gui.udev; udev_end; }
+  seat_off; zram_off
+fi
+exit $rc
