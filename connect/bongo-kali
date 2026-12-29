@@ -56,9 +56,15 @@ case "${1:-}" in
   __pkg)   shift; have || exit 1; BOX_PKG=1 inside "$@" ;;               # (bongo-apps) installs or removes a package from a .deb or .rpm file: rights that end at the box's walls
   __base)  have && exit 0; fetch_image ;;                                # (bongo-apps) only the base system: .deb files are installed into it
   "")      if ! have; then
-             say "Kali Linux is not installed yet. It needs about 1.5 GB of download and 5 GB on C: (every command-line tool)."
-             read -r -p "Install it now? [Y/n] " a; case "$a" in n*|N*) exit 0 ;; esac
-             install_kali headless || { read -r -p "Press Enter to close" _; exit 1; }
+             want=$(head -c 60 /run/bongo/kali-want 2>/dev/null | tr -cd 'a-z0-9.+-'); rm -f /run/bongo/kali-want      # (the assistant: "install nmap")
+             say "Kali Linux is not on this computer yet. How much of it do you want?"
+             say ""
+             say "  1   The base, about 100 MB. ${want:+$want comes with it, other}${want:-Tools} ${want:+tools }one by one later:  apt install NAME" | sed "s/other$want tools/other tools/"
+             say "  2   Every command-line tool of Kali: about 1.5 GB of download, 5 GB on C:"
+             say ""
+             read -r -p "1 or 2, or n for not now [1] " a; case "$a" in n*|N*) exit 0 ;; 2*) a=headless ;; *) a=none ;; esac
+             install_kali $a || { read -r -p "Press Enter to close" _; exit 1; }
+             [ -z "$want" ] || inside /bin/bash -c "DEBIAN_FRONTEND=noninteractive apt-get -y install $want" && [ -n "$want" ] && { say ""; say "$want is installed: write  $want  below."; read -r -t 4 _; }
            fi
            clear 2>/dev/null; say "Kali Linux on Bongo OS - type exit (or Ctrl+D) to go back. Your files: /data"
            inside /bin/bash -l ;;

@@ -876,6 +876,12 @@ def why_net():
         return Done('Wi-Fi is switched off.', rows=[hit(radio, ['wifi', True], 'Switch Wi-Fi on', '', 'e4ea', '4F8CFF')])
     gw = (re.search(r'default via (\S+) dev (\S+)', sh('ip', '-4', 'route', 'show', 'default')[1]) or [0, '', ''])
     if not gw[1]:
+        try:
+            air = bool(os.listdir('/sys/class/ieee80211'))
+        except OSError:
+            air = False
+        if not air:              # a desktop computer: only the cable can bring the internet
+            return Done('The network cable is not connected: plug it in at both ends. The lights beside the socket should shine.')
         return Done('This computer is not connected to a network.', rows=rows[::-1])
     sig = next((l.split() for l in rd('/proc/net/wireless').split('\n') if l.strip().startswith(gw[2] + ':')), None)
     db = float(sig[3].rstrip('.')) if sig else 0
@@ -1295,14 +1301,36 @@ def uninstall(i, name):
     desk('uninstall %s' % i); return Done('Removing %s ...' % name, close=True)
 
 
+KALI = '/var/lib/bongo/kali'
+KTOOLS = set('''nmap ncat netcat hydra medusa sqlmap aircrack-ng metasploit metasploit-framework msfconsole john hashcat wireshark tshark burpsuite nikto gobuster dirb ffuf ettercap bettercap wpscan maltego zaproxy
+beef-xss responder netexec crackmapexec reaver wifite kismet recon-ng autopsy binwalk radare2 ghidra theharvester amass masscan sleuthkit steghide exploitdb searchsploit dnsrecon enum4linux smbmap evil-winrm feroxbuster
+wfuzz commix macchanger mitmproxy sslscan tcpdump proxychains4 foremost volatility3 subfinder nuclei social-engineer-toolkit'''.split())
+
+
+@act('r')
+def install_kali(q):             # in Kali's own tab, in the user's sight: the command stands there, Enter is the user's
+    ready = os.path.exists(KALI + '/.bongo-set'); there = os.path.exists(KALI + '/usr/bin/' + q)
+    if not ready:
+        with open('/run/bongo/kali-want', 'w') as f:
+            f.write(q)
+        desk('open kali'); return Done('Kali Linux gets ready first. %s comes with it.' % q, close=True)
+    desk('open kali')
+    time.sleep(1.5); desk('type %s' % (q if there else 'apt install -y ' + q))
+    return Done('%s Press Enter in the Kali window.' % ('%s is there already.' % q if there else 'The command is written.'), close=True)
+
+
 @act('r')
 def install(q):
-    c, o = sh(LIB + '/bongo-apps', 'search', q, t=60)
+    c, o = sh(LIB + '/bongo-apps', 'search', q, t=150)
     r = [l.split('\t') for l in o.split('\n') if l.startswith('R\t')]
-    if not r:
+    k = q.strip().lower(); k = {'metasploit': 'metasploit-framework', 'netcat': 'ncat', 'msfconsole': 'metasploit-framework', 'searchsploit': 'exploitdb'}.get(k, k)
+    rows = [hit(install_go, [f[1], f[3], f[4] if len(f) > 4 else ''], f[3], '%s program%s' % ({'linux': 'Linux', 'windows': 'Windows'}.get(f[2], f[2]), ' · ' + f[4] if len(f) > 4 and f[4] else ''), 'e390', '34C3FF') for f in r[:4] if len(f) > 3]
+    if k in KTOOLS:              # a tool of Kali Linux: that one first
+        ready = os.path.exists(KALI + '/.bongo-set')
+        rows.insert(0, hit(install_kali, [k], '%s from Kali Linux' % k, 'In the Terminal, tab Kali Linux' if ready else 'Kali Linux gets ready first, only once', 'e916', '367BF0'))
+    if not rows:
         raise Bad('No free program with the name "%s" was found. Programs from a website: download the file and open it.' % q)
-    return Done('Choose one:', rows=[hit(install_go, [f[1], f[3], f[4] if len(f) > 4 else ''], f[3], '%s program%s' % ({'linux': 'Linux', 'windows': 'Windows', 'kali': 'Kali'}.get(f[2], f[2]), ' · ' + f[4] if len(f) > 4 and f[4] else ''), 'e390', '34C3FF')
-                                     for f in r[:5] if len(f) > 3])
+    return Done('Choose one:', rows=rows)
 
 
 @act('r')
